@@ -10,6 +10,8 @@ mod bench;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod hogp;
+#[cfg(windows)]
 mod selftest;
 
 #[cfg(windows)]
@@ -19,6 +21,8 @@ fn main() {
     let r = match cmd {
         "bench" => bench::run(&args[1..]),
         "run" => app::run(&args[1..]),
+        "hid" => app::run_hid(&args[1..]),
+        "hid-publish-test" => hogp::publish_test(8),
         "selftest" => selftest::run(&args[1..]),
         _ => {
             eprintln!(

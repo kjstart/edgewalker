@@ -46,7 +46,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             address: None,
         },
         move |ev| match ev {
-            LinkEvent::Up { info, sas, trusted, peer } => {
+            LinkEvent::Up { info, sas, trusted, peer, .. } => {
                 let _ = up_tx.send((info, sas, trusted, peer));
             }
             LinkEvent::Msg(Msg::Pong { id, t_us }) => {

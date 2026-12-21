@@ -27,7 +27,9 @@ pub fn guid(u: u128) -> GUID {
 #[derive(Debug, Clone)]
 pub enum LinkEvent {
     /// Connected and handshake done; `trusted` = peer key matched the pin.
-    Up { peer: [u8; 32], sas: u32, trusted: bool, info: LinkInfo },
+    /// `os_bonded`: trust is provided by OS Bluetooth bonding (standard HID
+    /// mode) rather than the app-layer pinned key.
+    Up { peer: [u8; 32], sas: u32, trusted: bool, os_bonded: bool, info: LinkInfo },
     Msg(Msg),
     FramesLost(u32),
     Down(String),
@@ -306,7 +308,7 @@ fn run_once(
     let mut info = c.info.clone();
     info.max_pdu = c.session.MaxPduSize().unwrap_or(info.max_pdu);
     info.conn_interval_ms = conn_interval_ms(&c.device);
-    events(LinkEvent::Up { peer, sas, trusted, info });
+    events(LinkEvent::Up { peer, sas, trusted, os_bonded: false, info });
 
     // Drain stale outbound messages from a previous connection: never replay.
     while out_rx.try_recv().is_ok() {}
@@ -365,7 +367,7 @@ pub fn spawn_simulated(
     std::thread::spawn(move || {
         let mut r = Receiver::new(ReceiverConfig::default(), Bounds { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 });
         let t0 = Instant::now();
-        events(LinkEvent::Up { peer: [9; 32], sas: 0, trusted: true, info: LinkInfo { name: "simulated".into(), ..Default::default() } });
+        events(LinkEvent::Up { peer: [9; 32], sas: 0, trusted: true, os_bonded: true, info: LinkInfo { name: "simulated".into(), ..Default::default() } });
         for m in r.set_accepting(true).reply {
             events(LinkEvent::Msg(m));
         }

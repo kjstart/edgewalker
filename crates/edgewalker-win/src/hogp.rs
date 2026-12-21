@@ -1,0 +1,449 @@
+//! Standard Bluetooth LE HID peripheral (HID over GATT, service 0x1812):
+//! the Mac pairs with this PC as a keyboard + mouse in System Settings and
+//! needs no software.
+//!
+//! The Mac screen is modelled locally with the core `Receiver` (the same
+//! state machine the macOS app uses), so the controller knows the Mac pointer
+//! position and detects the return edge itself; `HidState` turns the model's
+//! output into HID reports.
+//!
+//! Security: GATT values require an encrypted (OS-bonded) link. Only in
+//! `--pair` mode is the PC discoverable; the first host that subscribes then
+//! is remembered, and afterwards reports go only to that host.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use edgewalker_core::hid::{self, HidState, PointerMode, Report};
+use edgewalker_core::protocol::Msg;
+use edgewalker_core::receiver::{Bounds, Receiver, ReceiverConfig};
+use windows::core::{Ref, GUID, HSTRING};
+use windows::Devices::Bluetooth::GenericAttributeProfile::*;
+use windows::Devices::Bluetooth::*;
+use windows::Foundation::TypedEventHandler;
+
+use crate::ble::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo};
+
+fn uuid16(v: u16) -> GUID {
+    GUID::from_u128(0x0000_0000_0000_1000_8000_0080_5F9B_34FB | ((v as u128) << 96))
+}
+const HID_SERVICE: u16 = 0x1812;
+const HID_INFORMATION: u16 = 0x2A4A;
+const REPORT_MAP: u16 = 0x2A4B;
+const HID_CONTROL_POINT: u16 = 0x2A4C;
+const REPORT: u16 = 0x2A4D;
+const PROTOCOL_MODE: u16 = 0x2A4E;
+const REPORT_REFERENCE: u16 = 0x2908;
+const BATTERY_SERVICE: u16 = 0x180F;
+const BATTERY_LEVEL: u16 = 0x2A19;
+
+pub struct HogpParams {
+    pub mac_width: u32,
+    pub mac_height: u32,
+    pub pointer_scale: f64,
+    pub pointer_mode: PointerMode,
+    pub invert_wheel: bool,
+    /// Device id (WinRT) of the paired Mac; None = not paired yet.
+    pub host: Option<String>,
+    /// Discoverable and accept the first new host.
+    pub pairing: bool,
+    pub require_encryption: bool,
+    /// Called once when a new host gets remembered in pairing mode.
+    pub on_paired: Box<dyn Fn(String) + Send>,
+}
+
+type Ev = Arc<dyn Fn(LinkEvent) + Send + Sync>;
+
+struct Chars {
+    keyboard: GattLocalCharacteristic,
+    mouse_abs: GattLocalCharacteristic,
+    mouse_rel: GattLocalCharacteristic,
+}
+
+fn e(step: &'static str) -> impl Fn(windows::core::Error) -> String {
+    move |x| format!("{step}: {x}")
+}
+
+fn chr_params(props: GattCharacteristicProperties, prot: GattProtectionLevel) -> windows::core::Result<GattLocalCharacteristicParameters> {
+    let p = GattLocalCharacteristicParameters::new()?;
+    p.SetCharacteristicProperties(props)?;
+    p.SetReadProtectionLevel(prot)?;
+    p.SetWriteProtectionLevel(prot)?;
+    Ok(p)
+}
+
+fn create_chr(svc: &GattLocalService, uuid: u16, p: &GattLocalCharacteristicParameters, name: &str) -> Result<GattLocalCharacteristic, String> {
+    let r = svc.CreateCharacteristicAsync(uuid16(uuid), p).map_err(e("CreateCharacteristic"))?.join().map_err(e("CreateCharacteristic"))?;
+    let err = r.Error().map_err(e("Error"))?;
+    if err != BluetoothError::Success {
+        return Err(format!("{name}: {err:?}"));
+    }
+    r.Characteristic().map_err(e("Characteristic"))
+}
+
+fn static_read(svc: &GattLocalService, uuid: u16, value: &[u8], prot: GattProtectionLevel, name: &str) -> Result<GattLocalCharacteristic, String> {
+    let p = chr_params(GattCharacteristicProperties::Read, prot).map_err(e("params"))?;
+    p.SetStaticValue(&to_buffer(value).map_err(e("buffer"))?).map_err(e("StaticValue"))?;
+    create_chr(svc, uuid, &p, name)
+}
+
+fn add_report_reference(c: &GattLocalCharacteristic, id: u8, kind: u8, prot: GattProtectionLevel) -> Result<(), String> {
+    let p = GattLocalDescriptorParameters::new().map_err(e("descriptor params"))?;
+    p.SetReadProtectionLevel(prot).map_err(e("descriptor prot"))?;
+    p.SetStaticValue(&to_buffer(&[id, kind]).map_err(e("buffer"))?).map_err(e("descriptor value"))?;
+    let r = c.CreateDescriptorAsync(uuid16(REPORT_REFERENCE), &p).map_err(e("CreateDescriptor"))?.join().map_err(e("CreateDescriptor"))?;
+    match r.Error().map_err(e("Error"))? {
+        BluetoothError::Success => Ok(()),
+        x => Err(format!("report reference {id}: {x:?}")),
+    }
+}
+
+/// Input report characteristic; readable value tracks the last report.
+fn input_report(svc: &GattLocalService, id: u8, len: usize, prot: GattProtectionLevel, dirty: Arc<AtomicBool>) -> Result<(GattLocalCharacteristic, Arc<Mutex<Vec<u8>>>), String> {
+    let p = chr_params(GattCharacteristicProperties::Read | GattCharacteristicProperties::Notify, prot).map_err(e("params"))?;
+    let c = create_chr(svc, REPORT, &p, "input report")?;
+    let last = Arc::new(Mutex::new(vec![0u8; len]));
+    let l2 = last.clone();
+    c.ReadRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattReadRequestedEventArgs>| {
+        if let Some(a) = a.as_ref() {
+            let d = a.GetDeferral()?;
+            let req = a.GetRequestAsync()?.join()?;
+            let v = l2.lock().unwrap().clone();
+            req.RespondWithValue(&to_buffer(&v)?)?;
+            d.Complete()?;
+        }
+        Ok(())
+    }))
+    .map_err(e("ReadRequested"))?;
+    c.SubscribedClientsChanged(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, _| {
+        dirty.store(true, Ordering::SeqCst);
+        Ok(())
+    }))
+    .map_err(e("SubscribedClientsChanged"))?;
+    add_report_reference(&c, id, 1, prot)?;
+    Ok((c, last))
+}
+
+/// A write-only (or read+write) characteristic whose writes are accepted
+/// and ignored (control point, protocol mode, LED output report).
+fn sink(svc: &GattLocalService, uuid: u16, props: GattCharacteristicProperties, prot: GattProtectionLevel, read_value: Option<Vec<u8>>, name: &str) -> Result<GattLocalCharacteristic, String> {
+    let p = chr_params(props, prot).map_err(e("params"))?;
+    let c = create_chr(svc, uuid, &p, name)?;
+    c.WriteRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattWriteRequestedEventArgs>| {
+        if let Some(a) = a.as_ref() {
+            let d = a.GetDeferral()?;
+            let req = a.GetRequestAsync()?.join()?;
+            let _ = from_buffer(&req.Value()?);
+            if req.Option()? == GattWriteOption::WriteWithResponse {
+                req.Respond()?;
+            }
+            d.Complete()?;
+        }
+        Ok(())
+    }))
+    .map_err(e("WriteRequested"))?;
+    if let Some(v) = read_value {
+        c.ReadRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattReadRequestedEventArgs>| {
+            if let Some(a) = a.as_ref() {
+                let d = a.GetDeferral()?;
+                let req = a.GetRequestAsync()?.join()?;
+                req.RespondWithValue(&to_buffer(&v)?)?;
+                d.Complete()?;
+            }
+            Ok(())
+        }))
+        .map_err(e("ReadRequested"))?;
+    }
+    Ok(c)
+}
+
+struct Published {
+    _hid: GattServiceProvider,
+    _battery: Option<GattServiceProvider>,
+    chars: Chars,
+    last: [Arc<Mutex<Vec<u8>>>; 3],
+}
+
+fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Result<Published, String> {
+    let adapter = BluetoothAdapter::GetDefaultAsync().map_err(e("adapter"))?.join().map_err(e("adapter"))?;
+    if !adapter.IsPeripheralRoleSupported().unwrap_or(false) {
+        return Err("this Bluetooth adapter does not support the LE peripheral role".into());
+    }
+    let prot = if p.require_encryption { GattProtectionLevel::EncryptionRequired } else { GattProtectionLevel::Plain };
+    let r = GattServiceProvider::CreateAsync(uuid16(HID_SERVICE)).map_err(e("HID service"))?.join().map_err(e("HID service"))?;
+    let err = r.Error().map_err(e("Error"))?;
+    if err != BluetoothError::Success {
+        return Err(format!("creating HID service 0x1812 failed: {err:?}"));
+    }
+    let provider = r.ServiceProvider().map_err(e("provider"))?;
+    let svc = provider.Service().map_err(e("service"))?;
+    static_read(&svc, HID_INFORMATION, &hid::HID_INFORMATION, prot, "HID information")?;
+    static_read(&svc, REPORT_MAP, hid::REPORT_MAP, prot, "report map")?;
+    sink(&svc, HID_CONTROL_POINT, GattCharacteristicProperties::WriteWithoutResponse, prot, None, "control point")?;
+    sink(&svc, PROTOCOL_MODE, GattCharacteristicProperties::Read | GattCharacteristicProperties::WriteWithoutResponse, prot, Some(vec![1]), "protocol mode")?;
+    let (keyboard, lk) = input_report(&svc, hid::KEYBOARD_REPORT_ID, 8, prot, dirty.clone())?;
+    let led = sink(
+        &svc,
+        REPORT,
+        GattCharacteristicProperties::Read | GattCharacteristicProperties::Write | GattCharacteristicProperties::WriteWithoutResponse,
+        prot,
+        Some(vec![0]),
+        "LED output report",
+    )?;
+    add_report_reference(&led, hid::KEYBOARD_REPORT_ID, 2, prot)?;
+    let (mouse_abs, la) = input_report(&svc, hid::MOUSE_ABS_REPORT_ID, 7, prot, dirty.clone())?;
+    let (mouse_rel, lr) = input_report(&svc, hid::MOUSE_REL_REPORT_ID, 7, prot, dirty)?;
+
+    // Battery service: some hosts expect it next to HID.
+    let battery = (|| -> Result<GattServiceProvider, String> {
+        let r = GattServiceProvider::CreateAsync(uuid16(BATTERY_SERVICE)).map_err(e("battery"))?.join().map_err(e("battery"))?;
+        let bp = r.ServiceProvider().map_err(e("battery provider"))?;
+        static_read(&bp.Service().map_err(e("battery svc"))?, BATTERY_LEVEL, &[100], GattProtectionLevel::Plain, "battery level")?;
+        let ap = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
+        ap.SetIsConnectable(true).map_err(e("adv"))?;
+        ap.SetIsDiscoverable(false).map_err(e("adv"))?;
+        bp.StartAdvertisingWithParameters(&ap).map_err(e("battery adv"))?;
+        Ok(bp)
+    })();
+    if let Err(x) = &battery {
+        log(format!("battery service unavailable ({x}); continuing"));
+    }
+
+    let ap = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
+    ap.SetIsConnectable(true).map_err(e("adv"))?;
+    ap.SetIsDiscoverable(p.pairing || p.host.is_none()).map_err(e("adv"))?;
+    provider.StartAdvertisingWithParameters(&ap).map_err(e("StartAdvertising"))?;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(5) {
+        if provider.AdvertisementStatus().map_err(e("status"))? == GattServiceProviderAdvertisementStatus::Started {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    log(format!(
+        "HID service advertising: {:?} (discoverable={})",
+        provider.AdvertisementStatus().map_err(e("status"))?,
+        p.pairing || p.host.is_none()
+    ));
+    Ok(Published { _hid: provider, _battery: battery.ok(), chars: Chars { keyboard, mouse_abs, mouse_rel }, last: [lk, la, lr] })
+}
+
+/// Allowed subscriber for reports, if connected.
+fn host_client(c: &GattLocalCharacteristic, host: &Option<String>) -> Option<(GattSubscribedClient, String)> {
+    let clients = c.SubscribedClients().ok()?;
+    for cl in clients {
+        let id = cl.Session().ok()?.DeviceId().ok()?.Id().ok()?.to_string();
+        match host {
+            Some(h) if *h == id => return Some((cl, id)),
+            Some(_) => {}
+            None => return Some((cl, id)),
+        }
+    }
+    None
+}
+
+fn other_clients(c: &GattLocalCharacteristic, host: &Option<String>) -> usize {
+    c.SubscribedClients()
+        .map(|v| v.into_iter().filter(|cl| cl.Session().and_then(|s| s.DeviceId()).and_then(|d| d.Id()).map(|i| Some(i.to_string()) != *host).unwrap_or(true)).count())
+        .unwrap_or(0)
+}
+
+/// Publish the HID service for a few seconds without hooks or input
+/// (diagnostic: checks that Windows accepts the HID GATT database).
+pub fn publish_test(secs: u64) -> Result<(), String> {
+    let p = HogpParams {
+        mac_width: 1512,
+        mac_height: 982,
+        pointer_scale: 1.0,
+        pointer_mode: PointerMode::Absolute,
+        invert_wheel: false,
+        host: None,
+        pairing: false,
+        require_encryption: true,
+        on_paired: Box::new(|_| {}),
+    };
+    let dirty = Arc::new(AtomicBool::new(false));
+    let log = |s: String| eprintln!("[hid] {s}");
+    let pubd = publish(&p, dirty.clone(), &log)?;
+    eprintln!("[hid] HID GATT database published (keyboard, absolute mouse, relative mouse, LED, battery); waiting {secs} s");
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(secs) {
+        if dirty.swap(false, Ordering::SeqCst) {
+            eprintln!("[hid] subscribers: keyboard={}", pubd.chars.keyboard.SubscribedClients().map(|v| v.Size().unwrap_or(0)).unwrap_or(0));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) -> LinkHandle {
+    let (out_tx, out_rx) = std::sync::mpsc::channel::<Msg>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    std::thread::Builder::new()
+        .name("edgewalker-hogp".into())
+        .spawn(move || {
+            let ev: Ev = Arc::new(events);
+            let log = |s: String| eprintln!("[hid] {s}");
+            if let Err(x) = run(p, out_rx, &stop2, ev.clone(), &log) {
+                ev(LinkEvent::Down(x));
+            }
+        })
+        .expect("spawn hogp thread");
+    LinkHandle { out: out_tx, stop }
+}
+
+fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: Ev, log: &dyn Fn(String)) -> Result<(), String> {
+    let dirty = Arc::new(AtomicBool::new(true));
+    let pubd = publish(&p, dirty.clone(), log)?;
+    let bounds = Bounds { x: 0.0, y: 0.0, w: p.mac_width as f64, h: p.mac_height as f64 };
+    let mut model = Receiver::new(ReceiverConfig { scale: p.pointer_scale, ..ReceiverConfig::default() }, bounds);
+    let mut hid = HidState::new(p.pointer_mode, bounds, p.invert_wheel);
+    let t0 = Instant::now();
+    let mut connected: Option<(String, Option<BluetoothLEDevice>)> = None;
+    let mut pace = Duration::from_millis(10);
+    let (mut dx, mut dy) = (0i32, 0i32);
+    let mut last_flush = Instant::now();
+    let mut last_pointer = (bounds.w / 2.0, bounds.h / 2.0);
+    let mut notify_errors = 0u64;
+    let mut warned_others = false;
+
+    let send = |r: &Report, client: &GattSubscribedClient, errs: &mut u64| {
+        let (c, bytes, slot): (&GattLocalCharacteristic, Vec<u8>, usize) = match r {
+            Report::Keyboard(b) => (&pubd.chars.keyboard, b.to_vec(), 0),
+            Report::MouseAbs(b) => (&pubd.chars.mouse_abs, b.to_vec(), 1),
+            Report::MouseRel(b) => (&pubd.chars.mouse_rel, b.to_vec(), 2),
+        };
+        *pubd.last[slot].lock().unwrap() = bytes.clone();
+        let ok = to_buffer(&bytes)
+            .and_then(|buf| c.NotifyValueForSubscribedClientAsync(&buf, client))
+            .and_then(|op| op.join())
+            .and_then(|res| res.Status())
+            .map(|s| s == GattCommunicationStatus::Success)
+            .unwrap_or(false);
+        if !ok {
+            *errs += 1;
+        }
+    };
+
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        // ---- connection / subscription state
+        if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
+            let mouse_chr = if p.pointer_mode == PointerMode::Absolute { &pubd.chars.mouse_abs } else { &pubd.chars.mouse_rel };
+            let now = host_client(&pubd.chars.keyboard, &p.host).filter(|_| host_client(mouse_chr, &p.host).is_some());
+            let others = other_clients(&pubd.chars.keyboard, &p.host);
+            if others > 0 && p.host.is_some() && !warned_others {
+                log(format!("{others} other Bluetooth host(s) subscribed; they receive nothing"));
+                warned_others = true;
+            }
+            match (&connected, now) {
+                (None, Some((_, id))) => {
+                    if p.host.is_none() {
+                        if !p.pairing {
+                            log("a host subscribed but no Mac is paired; run with --pair to pair".into());
+                            continue;
+                        }
+                        log(format!("remembering paired Mac {id}"));
+                        (p.on_paired)(id.clone());
+                        p.host = Some(id.clone());
+                    }
+                    let dev = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
+                    let mut info = LinkInfo { name: dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default(), max_pdu: 0, ..Default::default() };
+                    if let Some(d) = &dev {
+                        info.address = d.BluetoothAddress().unwrap_or(0);
+                        info.conn_params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
+                            Ok(r) => format!("{:?}", r.Status().map(|s| s.0)),
+                            Err(x) => format!("unsupported ({x})"),
+                        };
+                        info.conn_interval_ms = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
+                    }
+                    pace = Duration::from_secs_f64((info.conn_interval_ms.unwrap_or(10.0) / 1000.0).max(0.008));
+                    log(format!("Mac connected: {:?} interval={:?} ms → pointer reports every {:.1} ms", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0));
+                    connected = Some((id, dev));
+                    while out_rx.try_recv().is_ok() {} // never replay stale input
+                    let _ = model.set_accepting(true);
+                    ev(LinkEvent::Up { peer: [0; 32], sas: 0, trusted: true, os_bonded: true, info });
+                    ev(LinkEvent::Msg(Msg::Status { accepting: true, width: p.mac_width as u16, height: p.mac_height as u16 }));
+                }
+                (Some(_), None) => {
+                    connected = None;
+                    let _ = model.on_link_down();
+                    let _ = model.set_accepting(false);
+                    hid.release_all();
+                    ev(LinkEvent::Down("Mac disconnected or unsubscribed".into()));
+                }
+                _ => {}
+            }
+        }
+
+        // ---- input from the router
+        let msg = match out_rx.recv_timeout(Duration::from_millis(2)) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        let Some((host_id, _)) = connected.clone() else { continue };
+        let mouse_chr = if p.pointer_mode == PointerMode::Absolute { &pubd.chars.mouse_abs } else { &pubd.chars.mouse_rel };
+        let Some((kb_client, _)) = host_client(&pubd.chars.keyboard, &Some(host_id.clone())) else {
+            dirty.store(true, Ordering::SeqCst);
+            continue;
+        };
+        let Some((mouse_client, _)) = host_client(mouse_chr, &Some(host_id)) else {
+            dirty.store(true, Ordering::SeqCst);
+            continue;
+        };
+        let now_ms = t0.elapsed().as_millis() as u64;
+        let mut todo: Vec<Msg> = Vec::new();
+        match msg {
+            Some(Msg::MouseMove { dx: a, dy: b }) => {
+                dx += a as i32;
+                dy += b as i32;
+            }
+            Some(Msg::Ping { .. }) | None => {}
+            Some(other) => {
+                if dx != 0 || dy != 0 {
+                    todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
+                    dx = 0;
+                    dy = 0;
+                }
+                todo.push(other);
+            }
+        }
+        if (dx != 0 || dy != 0) && last_flush.elapsed() >= pace {
+            todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
+            dx = 0;
+            dy = 0;
+        }
+        for m in todo {
+            if matches!(m, Msg::Enter { .. }) && p.pointer_mode == PointerMode::Relative {
+                hid.sync_relative_origin();
+            }
+            let o = model.handle(m, now_ms, last_pointer);
+            for i in o.inject {
+                if let edgewalker_core::receiver::Inject::MoveTo { x, y, .. } = i {
+                    last_pointer = (x, y);
+                }
+                if let Some(r) = hid.apply(i) {
+                    let client = if matches!(r, Report::Keyboard(_)) { &kb_client } else { &mouse_client };
+                    send(&r, client, &mut notify_errors);
+                }
+            }
+            for r in o.reply {
+                ev(LinkEvent::Msg(r));
+            }
+            if matches!(m, Msg::MouseMove { .. }) {
+                last_flush = Instant::now();
+            }
+        }
+        // No receiver watchdog here: the model runs in-process, so silence
+        // just means no input; link loss is detected by unsubscribe/disconnect.
+        if notify_errors > 0 && notify_errors % 100 == 1 {
+            log(format!("notify failures so far: {notify_errors}"));
+        }
+    }
+}

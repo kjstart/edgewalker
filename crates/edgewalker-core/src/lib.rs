@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod crypto;
+pub mod hid;
 pub mod keymap;
 pub mod outbox;
 pub mod protocol;

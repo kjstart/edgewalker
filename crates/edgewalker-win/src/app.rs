@@ -585,10 +585,10 @@ fn on_command(id: usize) {
 
 fn on_link_event(ev: LinkEvent) {
     match ev {
-        LinkEvent::Up { peer, sas, trusted: _, info } => {
+        LinkEvent::Up { peer, sas, trusted: _, os_bonded, info } => {
             // Judge trust against the current settings, not the link thread's
             // start-up snapshot (pairing may have happened since).
-            let trusted = with_app(|a| a.settings.trusted_key() == Some(peer)).unwrap_or(false);
+            let trusted = os_bonded || with_app(|a| a.settings.trusted_key() == Some(peer)).unwrap_or(false);
             log(format!(
                 "link up: Mac {} addr={:012X} att_mtu={} conn_interval={:?} ms (request: {}) trusted={trusted}",
                 fingerprint(&peer),
@@ -789,11 +789,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
     run_with(args, None)
 }
 
+/// `edgewalker hid [--pair]`: standard Bluetooth HID mode, nothing runs on the Mac.
+pub fn run_hid(args: &[String]) -> Result<(), String> {
+    run_backend(args, None, true)
+}
+
 pub type SelfTest = (std::sync::Arc<std::sync::atomic::AtomicU64>, Box<dyn FnOnce() + Send>);
 
 pub fn run_with(args: &[String], selftest: Option<SelfTest>) -> Result<(), String> {
+    run_backend(args, selftest, false)
+}
+
+fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> Result<(), String> {
     let mut address = None;
     let mut paused = false;
+    let mut pair = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -802,6 +812,7 @@ pub fn run_with(args: &[String], selftest: Option<SelfTest>) -> Result<(), Strin
                 address = Some(u64::from_str_radix(&v.replace(':', ""), 16).map_err(|_| "bad --address")?);
             }
             "--paused" => paused = true,
+            "--pair" if hid_mode => pair = true,
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -835,6 +846,35 @@ pub fn run_with(args: &[String], selftest: Option<SelfTest>) -> Result<(), Strin
     };
     let (link, driver) = match selftest {
         Some((counter, driver)) => (ble::spawn_simulated(post, counter), Some(driver)),
+        None if hid_mode => {
+            if pair {
+                log("PAIRING MODE: on the Mac open System Settings › Bluetooth and connect to this PC (it appears under its Windows computer name)");
+            } else if settings.hid_host.is_none() {
+                return Err("no Mac paired yet: run `edgewalker hid --pair` first".into());
+            }
+            (
+                crate::hogp::spawn(
+                    crate::hogp::HogpParams {
+                        mac_width: settings.mac_width,
+                        mac_height: settings.mac_height,
+                        pointer_scale: settings.pointer_scale,
+                        pointer_mode: settings.pointer_mode,
+                        invert_wheel: settings.invert_wheel,
+                        host: if pair { None } else { settings.hid_host.clone() },
+                        pairing: pair,
+                        require_encryption: true,
+                        on_paired: Box::new(|id| {
+                            if let Ok((mut s, path)) = crate::config::load() {
+                                s.hid_host = Some(id);
+                                let _ = s.save(&path);
+                            }
+                        }),
+                    },
+                    post,
+                ),
+                None,
+            )
+        }
         None => (
             ble::spawn(
                 ble::LinkParams {

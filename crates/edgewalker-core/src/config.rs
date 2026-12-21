@@ -44,6 +44,14 @@ pub struct Settings {
     /// This machine's identity secret (hex). Generated on first run.
     pub identity_secret: Option<String>,
     pub trusted_peer: Option<TrustedPeer>,
+    /// Standard-HID mode (no Mac software): the Mac main display size in
+    /// points (System Settings › Displays, "looks like" resolution).
+    pub mac_width: u32,
+    pub mac_height: u32,
+    /// Standard-HID mode: absolute (exact return edge) or relative pointer.
+    pub pointer_mode: crate::hid::PointerMode,
+    /// Standard-HID mode: WinRT device id of the paired Mac.
+    pub hid_host: Option<String>,
 }
 
 impl Default for Settings {
@@ -59,6 +67,10 @@ impl Default for Settings {
             require_ble_encryption: false,
             identity_secret: None,
             trusted_peer: None,
+            mac_width: 1512,
+            mac_height: 982,
+            pointer_mode: crate::hid::PointerMode::Absolute,
+            hid_host: None,
         }
     }
 }
