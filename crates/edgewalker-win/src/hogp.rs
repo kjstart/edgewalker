@@ -343,6 +343,11 @@ pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) 
 fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: Ev, log: &dyn Fn(String)) -> Result<(), String> {
     let dirty = Arc::new(AtomicBool::new(true));
     let pubd = publish(&p, dirty.clone(), log)?;
+    // 1 ms timer resolution so the pointer cadence below is even.
+    unsafe {
+        let _ = windows::Win32::Media::timeBeginPeriod(1);
+    }
+    let mut next_tick = Instant::now();
     let bounds = Bounds { x: 0.0, y: 0.0, w: p.mac_width as f64, h: p.mac_height as f64 };
     let mut model = Receiver::new(ReceiverConfig { scale: p.pointer_scale, ..ReceiverConfig::default() }, bounds);
     let mut hid = HidState::new(p.pointer_mode, bounds, p.invert_wheel);
@@ -350,7 +355,6 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut connected: Option<(String, Option<BluetoothLEDevice>)> = None;
     let mut pace = Duration::from_millis(10);
     let (mut dx, mut dy) = (0i32, 0i32);
-    let mut last_flush = Instant::now();
     let mut last_pointer = (bounds.w / 2.0, bounds.h / 2.0);
     let mut notify_errors = 0u64;
     // diagnostics (counts only)
@@ -420,7 +424,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                         info.conn_interval_ms = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
                     }
                     pace = Duration::from_secs_f64((info.conn_interval_ms.unwrap_or(10.0) / 1000.0).max(0.008));
-                    log(format!("Mac connected: {:?} interval={:?} ms → pointer reports every {:.1} ms", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0));
+                    log(format!("Mac connected: {:?} interval={:?} ms → pointer reports every {:.1} ms; preferred-params request: {}", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0, info.conn_params_request));
                     cur_interval_ms = info.conn_interval_ms;
                     connected = Some((id, dev));
                     while out_rx.try_recv().is_ok() {} // never replay stale input
@@ -440,7 +444,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         }
 
         // ---- input from the router
-        let msg = match out_rx.recv_timeout(Duration::from_millis(2)) {
+        let wait = next_tick.saturating_duration_since(Instant::now()).clamp(Duration::from_micros(500), Duration::from_millis(5));
+        let msg = match out_rx.recv_timeout(wait) {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -513,7 +518,18 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 todo.push(other);
             }
         }
-        if (dx != 0 || dy != 0) && last_flush.elapsed() >= pace && inflight.len() < MAX_INFLIGHT {
+        // Even cadence: one motion report per connection interval, on a
+        // fixed clock rather than on hook arrivals (which beat against the
+        // radio's connection events and leave some events empty).
+        let now = Instant::now();
+        let tick_due = now >= next_tick;
+        if tick_due {
+            next_tick += pace;
+            if next_tick < now {
+                next_tick = now + pace;
+            }
+        }
+        if (dx != 0 || dy != 0) && tick_due && inflight.len() < MAX_INFLIGHT {
             todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
             dx = 0;
             dy = 0;
@@ -545,9 +561,6 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             }
             for r in o.reply {
                 ev(LinkEvent::Msg(r));
-            }
-            if matches!(m, Msg::MouseMove { .. }) {
-                last_flush = Instant::now();
             }
         }
         // No receiver watchdog here: the model runs in-process, so silence

@@ -532,7 +532,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "edgewalker-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "chacha20poly1305",
  "getrandom",
@@ -545,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "edgewalker-mac"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "dispatch2",
  "objc2",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "edgewalker-win"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "edgewalker-core",
  "windows",
