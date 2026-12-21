@@ -308,6 +308,21 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Live pointer scale (f64 bits), changed from the tray.
+pub static SCALE_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3FF0_0000_0000_0000);
+
+pub fn set_pointer_scale(v: f64) {
+    SCALE_BITS.store(v.to_bits(), Ordering::Relaxed);
+}
+
+fn lookup_clients(c: &Chars, host: &str, mode: PointerMode) -> Option<(GattSubscribedClient, GattSubscribedClient, Option<GattSubscribedClient>)> {
+    let h = Some(host.to_string());
+    let kb = host_client(&c.keyboard, &h)?.0;
+    let rel = host_client(&c.mouse_rel, &h)?.0;
+    let abs = if mode == PointerMode::Absolute { Some(host_client(&c.mouse_abs, &h)?.0) } else { None };
+    Some((kb, rel, abs))
+}
+
 pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) -> LinkHandle {
     let (out_tx, out_rx) = std::sync::mpsc::channel::<Msg>();
     let stop = Arc::new(AtomicBool::new(false));
@@ -340,21 +355,25 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut notify_errors = 0u64;
     let mut warned_others = false;
 
-    let send = |r: &Report, client: &GattSubscribedClient, errs: &mut u64| {
+    // Notifications are queued without waiting for each one (waiting cost
+    // a connection interval per report); at most MAX_INFLIGHT motion
+    // reports may be outstanding, newer motion is coalesced meanwhile.
+    const MAX_INFLIGHT: usize = 2;
+    let mut inflight: std::collections::VecDeque<windows_future::IAsyncOperation<GattClientNotificationResult>> = Default::default();
+    let mut clients: Option<(GattSubscribedClient, GattSubscribedClient, Option<GattSubscribedClient>)> = None;
+    let mut scale_bits = p.pointer_scale.to_bits();
+    SCALE_BITS.store(scale_bits, Ordering::Relaxed);
+
+    let send = |r: &Report, client: &GattSubscribedClient, inflight: &mut std::collections::VecDeque<_>, errs: &mut u64| {
         let (c, bytes, slot): (&GattLocalCharacteristic, Vec<u8>, usize) = match r {
             Report::Keyboard(b) => (&pubd.chars.keyboard, b.to_vec(), 0),
             Report::MouseAbs(b) => (&pubd.chars.mouse_abs, b.to_vec(), 1),
             Report::MouseRel(b) => (&pubd.chars.mouse_rel, b.to_vec(), 2),
         };
         *pubd.last[slot].lock().unwrap() = bytes.clone();
-        let ok = to_buffer(&bytes)
-            .and_then(|buf| c.NotifyValueForSubscribedClientAsync(&buf, client))
-            .and_then(|op| op.join())
-            .and_then(|res| res.Status())
-            .map(|s| s == GattCommunicationStatus::Success)
-            .unwrap_or(false);
-        if !ok {
-            *errs += 1;
+        match to_buffer(&bytes).and_then(|buf| c.NotifyValueForSubscribedClientAsync(&buf, client)) {
+            Ok(op) => inflight.push_back(op),
+            Err(_) => *errs += 1,
         }
     };
 
@@ -364,6 +383,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         }
         // ---- connection / subscription state
         if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
+            clients = None;
             let mouse_chr = if p.pointer_mode == PointerMode::Absolute { &pubd.chars.mouse_abs } else { &pubd.chars.mouse_rel };
             let now = host_client(&pubd.chars.keyboard, &p.host)
                 .filter(|_| host_client(mouse_chr, &p.host).is_some() && host_client(&pubd.chars.mouse_rel, &p.host).is_some());
@@ -418,27 +438,37 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
-        let Some((host_id, _)) = connected.clone() else { continue };
-        let Some((kb_client, _)) = host_client(&pubd.chars.keyboard, &Some(host_id.clone())) else {
-            dirty.store(true, Ordering::SeqCst);
-            continue;
-        };
-        // Relative mouse carries buttons/wheel in both modes.
-        let Some((rel_client, _)) = host_client(&pubd.chars.mouse_rel, &Some(host_id.clone())) else {
-            dirty.store(true, Ordering::SeqCst);
-            continue;
-        };
-        let abs_client = if p.pointer_mode == PointerMode::Absolute {
-            match host_client(&pubd.chars.mouse_abs, &Some(host_id)) {
-                Some((c, _)) => Some(c),
-                None => {
-                    dirty.store(true, Ordering::SeqCst);
-                    continue;
+        // retire finished notifications
+        while let Some(op) = inflight.front() {
+            match op.Status() {
+                Ok(windows_future::AsyncStatus::Started) => break,
+                Ok(windows_future::AsyncStatus::Completed) => {
+                    if op.GetResults().and_then(|r| r.Status()).map(|s| s != GattCommunicationStatus::Success).unwrap_or(true) {
+                        notify_errors += 1;
+                    }
                 }
+                _ => notify_errors += 1,
             }
-        } else {
-            None
+            inflight.pop_front();
+        }
+        let sb = SCALE_BITS.load(Ordering::Relaxed);
+        if sb != scale_bits {
+            scale_bits = sb;
+            model.set_scale(f64::from_bits(sb));
+            log(format!("pointer scale -> {:.2}", f64::from_bits(sb)));
+        }
+        let Some((host_id, _)) = connected.clone() else {
+            clients = None;
+            continue;
         };
+        if clients.is_none() {
+            clients = lookup_clients(&pubd.chars, &host_id, p.pointer_mode);
+            if clients.is_none() {
+                dirty.store(true, Ordering::SeqCst);
+                continue;
+            }
+        }
+        let (kb_client, rel_client, abs_client) = clients.clone().unwrap();
         let now_ms = t0.elapsed().as_millis() as u64;
         let mut todo: Vec<Msg> = Vec::new();
         match msg {
@@ -456,7 +486,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 todo.push(other);
             }
         }
-        if (dx != 0 || dy != 0) && last_flush.elapsed() >= pace {
+        if (dx != 0 || dy != 0) && last_flush.elapsed() >= pace && inflight.len() < MAX_INFLIGHT {
             todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
             dx = 0;
             dy = 0;
@@ -479,7 +509,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                             None => continue,
                         },
                     };
-                    send(&r, client, &mut notify_errors);
+                    send(&r, client, &mut inflight, &mut notify_errors);
                 }
             }
             for r in o.reply {

@@ -47,6 +47,9 @@ const ID_EDGE_TOP: usize = 112;
 const ID_EDGE_BOTTOM: usize = 113;
 const ID_SWAP: usize = 120;
 const ID_SETTINGS: usize = 130;
+/// Mac pointer speed presets (standard HID mode): ID_SPEED + index.
+const ID_SPEED: usize = 140;
+const SPEEDS: [f64; 6] = [0.2, 0.3, 0.4, 0.5, 0.7, 1.0];
 const ID_FORGET: usize = 131;
 const ID_QUIT: usize = 199;
 
@@ -457,8 +460,8 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn show_menu() {
-    let Some((status, enabled, edge, swap, paired)) = with_app(|a| {
-        (status_text(a), a.router.enabled(), a.settings.remote_edge, a.settings.modifier_preset == ModifierPreset::SwapAltWin, a.settings.trusted_peer.is_some())
+    let Some((status, enabled, edge, swap, paired, scale)) = with_app(|a| {
+        (status_text(a), a.router.enabled(), a.settings.remote_edge, a.settings.modifier_preset == ModifierPreset::SwapAltWin, a.settings.trusted_peer.is_some(), a.settings.pointer_scale)
     }) else {
         return;
     };
@@ -479,6 +482,11 @@ fn show_menu() {
         add(ID_EDGE_TOP, "Mac is ABOVE", MF_STRING | chk(edge == Edge::Top));
         add(ID_EDGE_BOTTOM, "Mac is BELOW", MF_STRING | chk(edge == Edge::Bottom));
         add(ID_SWAP, "Alt → Command, Win → Option (PC keyboard layout)", MF_STRING | chk(swap));
+        add(0, "", MF_SEPARATOR);
+        add(0, "Mac pointer speed", MF_STRING | MF_GRAYED);
+        for (i, v) in SPEEDS.iter().enumerate() {
+            add(ID_SPEED + i, &format!("    × {v}"), MF_STRING | chk((scale - v).abs() < 1e-6));
+        }
         add(0, "", MF_SEPARATOR);
         add(ID_SETTINGS, "Open settings file (hotkeys)…", MF_STRING);
         add(ID_FORGET, "Forget paired Mac", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
@@ -576,6 +584,15 @@ fn on_command(id: usize) {
             update_tray();
         }
         ID_QUIT => unsafe { PostQuitMessage(0) },
+        x if (ID_SPEED..ID_SPEED + SPEEDS.len()).contains(&x) => {
+            let v = SPEEDS[x - ID_SPEED];
+            crate::hogp::set_pointer_scale(v);
+            with_app(|a| {
+                a.settings.pointer_scale = v;
+                save_settings(a);
+            });
+            update_tray();
+        }
         _ => {}
     }
     update_tray();

@@ -70,6 +70,11 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    /// Change the pointer scale (Mac points per controller pixel) live.
+    pub fn set_scale(&mut self, scale: f64) {
+        self.cfg.scale = scale;
+    }
+
     pub fn new(cfg: ReceiverConfig, bounds: Bounds) -> Receiver {
         Receiver {
             cfg,

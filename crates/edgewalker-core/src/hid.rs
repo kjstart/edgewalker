@@ -128,7 +128,11 @@ impl HidState {
     }
 
     fn mouse(&mut self, wheel: i8, pan: i8) -> Report {
-        match self.mode {
+        // A drag must come from the device that holds the button (macOS
+        // keeps button state per device), so while a button is down the
+        // absolute mode moves with relative reports too.
+        let mode = if self.mode == PointerMode::Absolute && self.buttons != 0 { PointerMode::Relative } else { self.mode };
+        match mode {
             PointerMode::Absolute => {
                 let x = Self::abs_coord(self.pos.0, self.bounds.x, self.bounds.w).to_le_bytes();
                 let y = Self::abs_coord(self.pos.1, self.bounds.y, self.bounds.h).to_le_bytes();
@@ -162,6 +166,9 @@ impl HidState {
                 self.pos = (x, y);
                 let bit = 1u8 << button;
                 if down {
+                    if self.buttons == 0 {
+                        self.rel_sent = self.pos;
+                    }
                     self.buttons |= bit;
                 } else {
                     self.buttons &= !bit;
@@ -278,8 +285,12 @@ mod tests {
         assert_eq!(h.apply(Inject::MoveTo { x: 1511.0, y: 981.0, drag: None }), Some(Report::MouseAbs([0, 0xFF, 0x7F, 0xFF, 0x7F, 0, 0])));
         let r = h.apply(Inject::Button { button: 0, down: true, x: 1511.0, y: 981.0, clicks: 1 });
         assert_eq!(r, Some(Report::MouseRel([1, 0, 0, 0, 0, 0, 0])), "clicks go via the relative mouse");
-        // pointer report during a drag carries no button bits
-        assert_eq!(h.apply(Inject::MoveTo { x: 0.0, y: 0.0, drag: Some(0) }), Some(Report::MouseAbs([0; 7])));
+        // a drag moves with relative reports holding the button
+        let d = (-10i16).to_le_bytes();
+        assert_eq!(h.apply(Inject::MoveTo { x: 1501.0, y: 981.0, drag: Some(0) }), Some(Report::MouseRel([1, d[0], d[1], 0, 0, 0, 0])));
+        assert_eq!(h.apply(Inject::Button { button: 0, down: false, x: 1501.0, y: 981.0, clicks: 1 }), Some(Report::MouseRel([0; 7])));
+        // after the drop, absolute again
+        assert!(matches!(h.apply(Inject::MoveTo { x: 1500.0, y: 981.0, drag: None }), Some(Report::MouseAbs(_))));
     }
 
     #[test]
