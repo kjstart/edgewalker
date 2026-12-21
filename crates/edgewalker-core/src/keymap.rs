@@ -144,6 +144,18 @@ pub fn win_scancode_to_hid(scan: u16, extended: bool) -> Option<u8> {
     Some(u)
 }
 
+/// Reverse of [`win_scancode_to_hid`]: (scancode, extended) for a usage.
+pub fn hid_to_win_scancode(u: u8) -> Option<(u16, bool)> {
+    for ext in [false, true] {
+        for sc in 1..0x80u16 {
+            if win_scancode_to_hid(sc, ext) == Some(u) {
+                return Some((sc, ext));
+            }
+        }
+    }
+    None
+}
+
 /// HID usage to macOS virtual keycode (`kVK_*`, ANSI positions).
 pub fn hid_to_mac_vk(u: u8) -> Option<u16> {
     const LETTERS: [u16; 26] = [
@@ -223,6 +235,28 @@ pub fn hid_to_mac_vk(u: u8) -> Option<u16> {
         0xE7 => 0x36,
         _ => return None,
     })
+}
+
+/// CGEventFlags for a set of held modifier usages (bit i = usage 0xE0+i),
+/// including the device-dependent left/right bits macOS apps may check.
+pub fn mac_event_flags(mods_mask: u8) -> u64 {
+    const TABLE: [u64; 8] = [
+        0x40000 | 0x0001,  // LCtrl
+        0x20000 | 0x0002,  // LShift
+        0x80000 | 0x0020,  // LAlt -> Option
+        0x100000 | 0x0008, // LGUI -> Command
+        0x40000 | 0x2000,  // RCtrl
+        0x20000 | 0x0004,  // RShift
+        0x80000 | 0x0040,  // RAlt
+        0x100000 | 0x0010, // RGUI
+    ];
+    let mut f = 0x100; // kCGEventFlagMaskNonCoalesced
+    for (i, v) in TABLE.iter().enumerate() {
+        if mods_mask & (1 << i) != 0 {
+            f |= v;
+        }
+    }
+    f
 }
 
 /// Generic modifier bits (side-independent), used for hotkey chords.
@@ -364,6 +398,19 @@ mod tests {
     }
 
     #[test]
+    fn reverse_win_map() {
+        assert_eq!(hid_to_win_scancode(0x04), Some((0x1E, false)));
+        assert_eq!(hid_to_win_scancode(0xE6), Some((0x38, true)));
+        for ext in [false, true] {
+            for sc in 1..0x80u16 {
+                if let Some(u) = win_scancode_to_hid(sc, ext) {
+                    assert_eq!(win_scancode_to_hid(hid_to_win_scancode(u).unwrap().0, hid_to_win_scancode(u).unwrap().1), Some(u));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn spot_checks() {
         assert_eq!(win_scancode_to_hid(0x1E, false), Some(0x04)); // A
         assert_eq!(hid_to_mac_vk(0x04), Some(0x00));
@@ -389,6 +436,13 @@ mod tests {
         assert!("Ctrl+Alt".parse::<Chord>().is_err());
         assert!("Ctrl+Foo".parse::<Chord>().is_err());
         assert!("Ctrl+A+B".parse::<Chord>().is_err());
+    }
+
+    #[test]
+    fn mac_flags() {
+        assert_eq!(mac_event_flags(0), 0x100);
+        assert_eq!(mac_event_flags(1 << 3), 0x100 | 0x100000 | 0x8);
+        assert_eq!(mac_event_flags(0b0000_0011), 0x100 | 0x40000 | 0x1 | 0x20000 | 0x2);
     }
 
     #[test]

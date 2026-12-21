@@ -83,6 +83,10 @@ pub enum Input {
     LinkDown,
     RemoteReturned { edge: Edge, pos: u16 },
     SetEnabled(bool),
+    /// Same as the switch hotkey (e.g. from a tray menu).
+    Toggle,
+    /// Force local input without pausing (session lock, suspend, lost hook).
+    ForceLocal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +144,14 @@ pub struct Router {
     park: (i32, i32),
     armed: bool,
     disarm_until_ms: u64,
+    /// After a warp, moves already queued by the OS still carry positions
+    /// relative to the old cursor spot. Swallow moves until one lands near
+    /// the warp target (or a short timeout) so the pointer never jumps.
+    settle: Option<((i32, i32), u64)>,
 }
+
+const SETTLE_RADIUS: i32 = 64;
+const SETTLE_MS: u64 = 100;
 
 impl Router {
     pub fn new(cfg: RouterConfig, screen: Rect) -> Router {
@@ -158,6 +169,7 @@ impl Router {
             park: c,
             armed: true,
             disarm_until_ms: 0,
+            settle: None,
         }
     }
 
@@ -175,6 +187,11 @@ impl Router {
     }
     pub fn set_screen(&mut self, screen: Rect) {
         self.screen = screen;
+    }
+    /// Where the hidden cursor is parked while the remote is active (must be
+    /// a valid on-screen point away from edges; default: screen center).
+    pub fn set_park(&mut self, p: (i32, i32)) {
+        self.park = p;
     }
 
     fn held_mods(&self) -> u8 {
@@ -219,6 +236,20 @@ impl Router {
                     self.go_local(Some(pos), Reason::RemoteReturned, now_ms, &mut d);
                 }
             }
+            Input::Toggle => match self.target {
+                Target::Remote => self.go_local(None, Reason::Hotkey, now_ms, &mut d),
+                Target::Local => {
+                    self.enabled = true;
+                    if self.can_go_remote() {
+                        self.go_remote(false, now_ms, &mut d);
+                    }
+                }
+            },
+            Input::ForceLocal => {
+                if self.target == Target::Remote {
+                    self.go_local(None, Reason::Disabled, now_ms, &mut d);
+                }
+            }
             Input::SetEnabled(on) => {
                 self.enabled = on;
                 if !on && self.target == Target::Remote {
@@ -246,7 +277,7 @@ impl Router {
                         Target::Local => {
                             self.enabled = true;
                             if self.can_go_remote() {
-                                self.go_remote(false, d);
+                                self.go_remote(false, now_ms, d);
                             }
                         }
                     }
@@ -326,6 +357,14 @@ impl Router {
     }
 
     fn on_move(&mut self, x: i32, y: i32, now_ms: u64, d: &mut Decision) {
+        if let Some((p, until)) = self.settle {
+            if ((x - p.0).abs() <= SETTLE_RADIUS && (y - p.1).abs() <= SETTLE_RADIUS) || now_ms >= until {
+                self.settle = None;
+            } else {
+                d.swallow = true;
+                return;
+            }
+        }
         match self.target {
             Target::Local => {
                 self.last_pos = (x, y);
@@ -336,7 +375,7 @@ impl Router {
                 let local_button = self.buttons.values().any(|v| *v == Delivered::Local);
                 if self.cfg.edge_switching && self.armed && dist <= 0 && !local_button && self.can_go_remote() {
                     d.swallow = true;
-                    self.go_remote(true, d);
+                    self.go_remote(true, now_ms, d);
                 }
             }
             Target::Remote => {
@@ -409,7 +448,7 @@ impl Router {
         }
     }
 
-    fn go_remote(&mut self, via_edge: bool, d: &mut Decision) {
+    fn go_remote(&mut self, via_edge: bool, now_ms: u64, d: &mut Decision) {
         self.orphan_local(d);
         let pos = self.frac_along_edge(self.last_pos);
         self.saved_local_pos = self.last_pos;
@@ -418,8 +457,8 @@ impl Router {
             self.saved_local_pos = self.point_on_edge(pos);
         }
         d.actions.push(Action::Send(Msg::Enter { edge: self.cfg.remote_edge.opposite(), pos, warp: via_edge }));
-        self.park = self.screen.center();
         d.actions.push(Action::HideCursorAndPark { x: self.park.0, y: self.park.1 });
+        self.settle = Some((self.park, now_ms + SETTLE_MS));
         self.target = Target::Remote;
         d.actions.push(Action::TargetChanged {
             target: Target::Remote,
@@ -438,6 +477,7 @@ impl Router {
         };
         self.last_pos = p;
         d.actions.push(Action::ShowCursorAt { x: p.0, y: p.1 });
+        self.settle = Some((p, now_ms + SETTLE_MS));
         self.armed = false;
         self.disarm_until_ms = now_ms + self.cfg.rearm_ms;
         self.target = Target::Local;
@@ -500,6 +540,26 @@ mod tests {
         assert_eq!(r.target(), Target::Local);
         assert_eq!(sent(&d), vec![Msg::Leave]);
         assert!(d.actions.contains(&Action::ShowCursorAt { x: 1917, y: 269 }));
+    }
+
+    #[test]
+    fn stale_moves_after_warp_are_swallowed() {
+        let mut r = router();
+        to_remote_by_edge(&mut r);
+        // queued event from before the park warp: far from park -> dropped
+        let d = r.handle(Input::MouseMove { x: 1919, y: 541 }, 1001);
+        assert!(d.swallow && sent(&d).is_empty());
+        let d = r.handle(Input::MouseMove { x: 962, y: 540 }, 1002);
+        assert_eq!(sent(&d), vec![Msg::MouseMove { dx: 2, dy: 0 }]);
+        // after the timeout, motion flows even without a near-park event
+        let mut r = router();
+        to_remote_by_edge(&mut r);
+        let d = r.handle(Input::MouseMove { x: 1919, y: 541 }, 1200);
+        assert_eq!(sent(&d), vec![Msg::MouseMove { dx: 959, dy: 1 }]);
+        // return side: stale park-relative events don't move the local cursor
+        r.handle(Input::RemoteReturned { edge: Edge::Left, pos: 0 }, 2000);
+        assert!(r.handle(Input::MouseMove { x: 960, y: 540 }, 2001).swallow);
+        assert!(!r.handle(Input::MouseMove { x: 1915, y: 3 }, 2002).swallow);
     }
 
     #[test]
@@ -601,6 +661,20 @@ mod tests {
         let d = key(&mut r, u::SPACE, KeyAction::Down);
         assert_eq!(r.target(), Target::Local);
         assert!(d.actions.contains(&Action::ShowCursorAt { x: 300, y: 200 }));
+    }
+
+    #[test]
+    fn toggle_and_force_local() {
+        let mut r = router();
+        r.handle(Input::Toggle, 0);
+        assert_eq!(r.target(), Target::Remote);
+        r.handle(Input::ForceLocal, 0);
+        assert_eq!(r.target(), Target::Local);
+        assert!(r.enabled());
+        r.handle(Input::Toggle, 500);
+        assert_eq!(r.target(), Target::Remote);
+        r.handle(Input::Toggle, 600);
+        assert_eq!(r.target(), Target::Local);
     }
 
     #[test]
