@@ -33,6 +33,8 @@ pub enum LinkEvent {
     Msg(Msg),
     FramesLost(u32),
     Down(String),
+    /// Standard-HID mode: a new Mac was bonded; remember its device id.
+    HidPaired(String),
 }
 
 #[derive(Debug, Clone, Default)]

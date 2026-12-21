@@ -54,7 +54,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     st2.lock().unwrap().add_us(ble::micros_since(t0).wrapping_sub(t_us));
                 }
             }
-            LinkEvent::Msg(_) => {}
+            LinkEvent::Msg(_) | LinkEvent::HidPaired(_) => {}
             LinkEvent::FramesLost(n) => *lf2.lock().unwrap() += n,
             LinkEvent::Down(e) => {
                 eprintln!("link: {e}");

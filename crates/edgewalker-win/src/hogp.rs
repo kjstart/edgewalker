@@ -26,6 +26,24 @@ use windows::Foundation::TypedEventHandler;
 
 use crate::ble::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo};
 
+/// Log to stderr and append to %APPDATA%\Edgewalker\hid.log (no key
+/// contents are ever logged: only GATT events, counts and states).
+pub fn hlog(s: &str) {
+    use std::io::Write;
+    let line = format!("{:?} [hid] {s}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    eprintln!("{line}");
+    if let Ok(dir) = std::env::var("APPDATA") {
+        let path = std::path::Path::new(&dir).join("Edgewalker").join("hid.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+fn who(s: windows::core::Result<GattSession>) -> String {
+    s.and_then(|s| s.DeviceId()).and_then(|d| d.Id()).map(|i| i.to_string()).unwrap_or_else(|_| "?".into())
+}
+
 fn uuid16(v: u16) -> GUID {
     GUID::from_u128(0x0000_0000_0000_1000_8000_0080_5F9B_34FB | ((v as u128) << 96))
 }
@@ -50,8 +68,6 @@ pub struct HogpParams {
     /// Discoverable and accept the first new host.
     pub pairing: bool,
     pub require_encryption: bool,
-    /// Called once when a new host gets remembered in pairing mode.
-    pub on_paired: Box<dyn Fn(String) + Send>,
 }
 
 type Ev = Arc<dyn Fn(LinkEvent) + Send + Sync>;
@@ -108,6 +124,7 @@ fn input_report(svc: &GattLocalService, id: u8, len: usize, prot: GattProtection
     let l2 = last.clone();
     c.ReadRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattReadRequestedEventArgs>| {
         if let Some(a) = a.as_ref() {
+            hlog(&format!("read input report {id} by {}", who(a.Session())));
             let d = a.GetDeferral()?;
             let req = a.GetRequestAsync()?.join()?;
             let v = l2.lock().unwrap().clone();
@@ -117,7 +134,9 @@ fn input_report(svc: &GattLocalService, id: u8, len: usize, prot: GattProtection
         Ok(())
     }))
     .map_err(e("ReadRequested"))?;
-    c.SubscribedClientsChanged(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, _| {
+    c.SubscribedClientsChanged(&TypedEventHandler::new(move |c: Ref<GattLocalCharacteristic>, _| {
+        let n = c.as_ref().and_then(|c| c.SubscribedClients().ok()).map(|v| v.Size().unwrap_or(0)).unwrap_or(0);
+        hlog(&format!("input report {id}: {n} subscriber(s)"));
         dirty.store(true, Ordering::SeqCst);
         Ok(())
     }))
@@ -131,8 +150,11 @@ fn input_report(svc: &GattLocalService, id: u8, len: usize, prot: GattProtection
 fn sink(svc: &GattLocalService, uuid: u16, props: GattCharacteristicProperties, prot: GattProtectionLevel, read_value: Option<Vec<u8>>, name: &str) -> Result<GattLocalCharacteristic, String> {
     let p = chr_params(props, prot).map_err(e("params"))?;
     let c = create_chr(svc, uuid, &p, name)?;
+    let wname = name.to_string();
+    let rname = name.to_string();
     c.WriteRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattWriteRequestedEventArgs>| {
         if let Some(a) = a.as_ref() {
+            hlog(&format!("write {wname} by {}", who(a.Session())));
             let d = a.GetDeferral()?;
             let req = a.GetRequestAsync()?.join()?;
             let _ = from_buffer(&req.Value()?);
@@ -147,6 +169,7 @@ fn sink(svc: &GattLocalService, uuid: u16, props: GattCharacteristicProperties, 
     if let Some(v) = read_value {
         c.ReadRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattReadRequestedEventArgs>| {
             if let Some(a) = a.as_ref() {
+                hlog(&format!("read {rname} by {}", who(a.Session())));
                 let d = a.GetDeferral()?;
                 let req = a.GetRequestAsync()?.join()?;
                 req.RespondWithValue(&to_buffer(&v)?)?;
@@ -214,6 +237,14 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     let ap = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
     ap.SetIsConnectable(true).map_err(e("adv"))?;
     ap.SetIsDiscoverable(p.pairing || p.host.is_none()).map_err(e("adv"))?;
+    provider
+        .AdvertisementStatusChanged(&TypedEventHandler::new(|_p: Ref<GattServiceProvider>, a: Ref<GattServiceProviderAdvertisementStatusChangedEventArgs>| {
+            if let Some(a) = a.as_ref() {
+                hlog(&format!("advertising -> {:?} (error {:?})", a.Status()?, a.Error()?));
+            }
+            Ok(())
+        }))
+        .map_err(e("AdvertisementStatusChanged"))?;
     provider.StartAdvertisingWithParameters(&ap).map_err(e("StartAdvertising"))?;
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(5) {
@@ -262,16 +293,15 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
         host: None,
         pairing: false,
         require_encryption: true,
-        on_paired: Box::new(|_| {}),
     };
     let dirty = Arc::new(AtomicBool::new(false));
-    let log = |s: String| eprintln!("[hid] {s}");
+    let log = |s: String| hlog(&s);
     let pubd = publish(&p, dirty.clone(), &log)?;
-    eprintln!("[hid] HID GATT database published (keyboard, absolute mouse, relative mouse, LED, battery); waiting {secs} s");
+    hlog(&format!("HID GATT database published (keyboard, absolute mouse, relative mouse, LED, battery); waiting {secs} s"));
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(secs) {
         if dirty.swap(false, Ordering::SeqCst) {
-            eprintln!("[hid] subscribers: keyboard={}", pubd.chars.keyboard.SubscribedClients().map(|v| v.Size().unwrap_or(0)).unwrap_or(0));
+            hlog(&format!("subscribers: keyboard={}", pubd.chars.keyboard.SubscribedClients().map(|v| v.Size().unwrap_or(0)).unwrap_or(0)));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -286,7 +316,7 @@ pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) 
         .name("edgewalker-hogp".into())
         .spawn(move || {
             let ev: Ev = Arc::new(events);
-            let log = |s: String| eprintln!("[hid] {s}");
+            let log = |s: String| hlog(&s);
             if let Err(x) = run(p, out_rx, &stop2, ev.clone(), &log) {
                 ev(LinkEvent::Down(x));
             }
@@ -335,7 +365,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // ---- connection / subscription state
         if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
             let mouse_chr = if p.pointer_mode == PointerMode::Absolute { &pubd.chars.mouse_abs } else { &pubd.chars.mouse_rel };
-            let now = host_client(&pubd.chars.keyboard, &p.host).filter(|_| host_client(mouse_chr, &p.host).is_some());
+            let now = host_client(&pubd.chars.keyboard, &p.host)
+                .filter(|_| host_client(mouse_chr, &p.host).is_some() && host_client(&pubd.chars.mouse_rel, &p.host).is_some());
             let others = other_clients(&pubd.chars.keyboard, &p.host);
             if others > 0 && p.host.is_some() && !warned_others {
                 log(format!("{others} other Bluetooth host(s) subscribed; they receive nothing"));
@@ -349,7 +380,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                             continue;
                         }
                         log(format!("remembering paired Mac {id}"));
-                        (p.on_paired)(id.clone());
+                        ev(LinkEvent::HidPaired(id.clone()));
                         p.host = Some(id.clone());
                     }
                     let dev = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
@@ -388,14 +419,25 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         let Some((host_id, _)) = connected.clone() else { continue };
-        let mouse_chr = if p.pointer_mode == PointerMode::Absolute { &pubd.chars.mouse_abs } else { &pubd.chars.mouse_rel };
         let Some((kb_client, _)) = host_client(&pubd.chars.keyboard, &Some(host_id.clone())) else {
             dirty.store(true, Ordering::SeqCst);
             continue;
         };
-        let Some((mouse_client, _)) = host_client(mouse_chr, &Some(host_id)) else {
+        // Relative mouse carries buttons/wheel in both modes.
+        let Some((rel_client, _)) = host_client(&pubd.chars.mouse_rel, &Some(host_id.clone())) else {
             dirty.store(true, Ordering::SeqCst);
             continue;
+        };
+        let abs_client = if p.pointer_mode == PointerMode::Absolute {
+            match host_client(&pubd.chars.mouse_abs, &Some(host_id)) {
+                Some((c, _)) => Some(c),
+                None => {
+                    dirty.store(true, Ordering::SeqCst);
+                    continue;
+                }
+            }
+        } else {
+            None
         };
         let now_ms = t0.elapsed().as_millis() as u64;
         let mut todo: Vec<Msg> = Vec::new();
@@ -429,7 +471,14 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     last_pointer = (x, y);
                 }
                 if let Some(r) = hid.apply(i) {
-                    let client = if matches!(r, Report::Keyboard(_)) { &kb_client } else { &mouse_client };
+                    let client = match r {
+                        Report::Keyboard(_) => &kb_client,
+                        Report::MouseRel(_) => &rel_client,
+                        Report::MouseAbs(_) => match &abs_client {
+                            Some(c) => c,
+                            None => continue,
+                        },
+                    };
                     send(&r, client, &mut notify_errors);
                 }
             }

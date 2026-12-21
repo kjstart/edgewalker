@@ -118,12 +118,21 @@ impl HidState {
         (((v - lo) / (len - 1.0)).clamp(0.0, 1.0) * ABS_MAX as f64).round() as u16
     }
 
+    /// Absolute mode: buttons and wheel go out on the *relative* mouse with
+    /// zero motion. Measured on macOS: the pointer follows the
+    /// absolute report but its button bits do not click; the system merges
+    /// all pointing devices into one cursor, so a click from the relative
+    /// device lands where the absolute report put the pointer.
+    fn buttons_wheel(&self, wheel: i8, pan: i8) -> Report {
+        Report::MouseRel([self.buttons, 0, 0, 0, 0, wheel as u8, pan as u8])
+    }
+
     fn mouse(&mut self, wheel: i8, pan: i8) -> Report {
         match self.mode {
             PointerMode::Absolute => {
                 let x = Self::abs_coord(self.pos.0, self.bounds.x, self.bounds.w).to_le_bytes();
                 let y = Self::abs_coord(self.pos.1, self.bounds.y, self.bounds.h).to_le_bytes();
-                Report::MouseAbs([self.buttons, x[0], x[1], y[0], y[1], wheel as u8, pan as u8])
+                Report::MouseAbs([0, x[0], x[1], y[0], y[1], 0, 0])
             }
             PointerMode::Relative => {
                 let dx = (self.pos.0 - self.rel_sent.0).round();
@@ -157,6 +166,9 @@ impl HidState {
                 } else {
                     self.buttons &= !bit;
                 }
+                if self.mode == PointerMode::Absolute {
+                    return Some(self.buttons_wheel(0, 0));
+                }
                 Some(self.mouse(0, 0))
             }
             Inject::Wheel { dx, dy } => {
@@ -170,6 +182,9 @@ impl HidState {
                     return None;
                 }
                 let s = if self.invert_wheel { -1 } else { 1 };
+                if self.mode == PointerMode::Absolute {
+                    return Some(self.buttons_wheel((s * ny) as i8, (s * nx) as i8));
+                }
                 Some(self.mouse((s * ny) as i8, (s * nx) as i8))
             }
             Inject::Key { usage, down, repeat, mods } => {
@@ -204,7 +219,7 @@ impl HidState {
         self.keys.clear();
         self.modifiers = 0;
         self.buttons = 0;
-        vec![self.keyboard(), self.mouse(0, 0)]
+        vec![self.keyboard(), self.buttons_wheel(0, 0)]
     }
 }
 
@@ -262,7 +277,9 @@ mod tests {
         assert_eq!(h.apply(Inject::MoveTo { x: 0.0, y: 0.0, drag: None }), Some(Report::MouseAbs([0, 0, 0, 0, 0, 0, 0])));
         assert_eq!(h.apply(Inject::MoveTo { x: 1511.0, y: 981.0, drag: None }), Some(Report::MouseAbs([0, 0xFF, 0x7F, 0xFF, 0x7F, 0, 0])));
         let r = h.apply(Inject::Button { button: 0, down: true, x: 1511.0, y: 981.0, clicks: 1 });
-        assert_eq!(r, Some(Report::MouseAbs([1, 0xFF, 0x7F, 0xFF, 0x7F, 0, 0])));
+        assert_eq!(r, Some(Report::MouseRel([1, 0, 0, 0, 0, 0, 0])), "clicks go via the relative mouse");
+        // pointer report during a drag carries no button bits
+        assert_eq!(h.apply(Inject::MoveTo { x: 0.0, y: 0.0, drag: Some(0) }), Some(Report::MouseAbs([0; 7])));
     }
 
     #[test]
@@ -355,7 +372,7 @@ mod tests {
         let mut h = HidState::new(PointerMode::Absolute, B, true);
         assert_eq!(h.apply(Inject::Wheel { dx: 0, dy: 60 }), None);
         match h.apply(Inject::Wheel { dx: 0, dy: 60 }) {
-            Some(Report::MouseAbs(r)) => assert_eq!(r[5] as i8, -1),
+            Some(Report::MouseRel(r)) => assert_eq!(r[5] as i8, -1),
             other => panic!("{other:?}"),
         }
     }

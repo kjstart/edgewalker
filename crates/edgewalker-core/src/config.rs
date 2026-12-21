@@ -105,7 +105,17 @@ impl Settings {
         }
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        // Retry: on Windows an antivirus scan of the fresh temp file can make
+        // the replace fail for a moment.
+        let mut last = String::new();
+        for _ in 0..10 {
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = e.to_string(),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Err(format!("{}: {last}", path.display()))
     }
 
     /// Returns the identity, generating (and storing in self) one if absent.

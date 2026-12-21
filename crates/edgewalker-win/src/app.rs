@@ -631,6 +631,17 @@ fn on_link_event(ev: LinkEvent) {
             });
         }
         LinkEvent::Msg(_) => {}
+        LinkEvent::HidPaired(id) => {
+            let r = with_app(|a| {
+                a.settings.hid_host = Some(id);
+                a.settings.save(&crate::config::path())
+            });
+            match r {
+                Some(Ok(())) => crate::hogp::hlog("Mac remembered (hid_host saved); later start without --pair"),
+                Some(Err(e)) => crate::hogp::hlog(&format!("saving hid_host FAILED: {e}")),
+                None => crate::hogp::hlog("saving hid_host FAILED: app state unavailable"),
+            }
+        }
         LinkEvent::FramesLost(n) => {
             with_app(|a| a.frames_lost += n as u64);
         }
@@ -863,12 +874,6 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
                         host: if pair { None } else { settings.hid_host.clone() },
                         pairing: pair,
                         require_encryption: true,
-                        on_paired: Box::new(|id| {
-                            if let Ok((mut s, path)) = crate::config::load() {
-                                s.hid_host = Some(id);
-                                let _ = s.save(&path);
-                            }
-                        }),
                     },
                     post,
                 ),
