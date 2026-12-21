@@ -368,8 +368,15 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // Notifications are queued without waiting for each one (waiting cost
     // a connection interval per report); at most MAX_INFLIGHT motion
     // reports may be outstanding, newer motion is coalesced meanwhile.
-    const MAX_INFLIGHT: usize = 2;
-    let mut inflight: std::collections::VecDeque<windows_future::IAsyncOperation<GattClientNotificationResult>> = Default::default();
+    // One motion report in flight at most: newer motion is coalesced into
+    // the next report instead of queueing behind it (queued absolute
+    // positions only add lag).
+    const MAX_INFLIGHT: usize = 1;
+    let mut inflight: std::collections::VecDeque<(windows_future::IAsyncOperation<GattClientNotificationResult>, Instant)> = Default::default();
+    // Adaptive pacing: pace = interval × factor; factor rises when
+    // notifications take long to complete (link not draining), decays back.
+    let mut pace_factor = 1.0f64;
+    let (mut st_lat_sum, mut st_lat_n, mut st_lat_max) = (0f64, 0u64, 0f64);
     let mut clients: Option<(GattSubscribedClient, GattSubscribedClient, Option<GattSubscribedClient>)> = None;
     let mut scale_bits = p.pointer_scale.to_bits();
     SCALE_BITS.store(scale_bits, Ordering::Relaxed);
@@ -382,7 +389,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         };
         *pubd.last[slot].lock().unwrap() = bytes.clone();
         match to_buffer(&bytes).and_then(|buf| c.NotifyValueForSubscribedClientAsync(&buf, client)) {
-            Ok(op) => inflight.push_back(op),
+            Ok(op) => inflight.push_back((op, Instant::now())),
             Err(_) => *errs += 1,
         }
     };
@@ -451,10 +458,20 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         // retire finished notifications
-        while let Some(op) = inflight.front() {
+        while let Some((op, sent_at)) = inflight.front() {
             match op.Status() {
                 Ok(windows_future::AsyncStatus::Started) => break,
                 Ok(windows_future::AsyncStatus::Completed) => {
+                    let lat = sent_at.elapsed().as_secs_f64() * 1000.0;
+                    st_lat_sum += lat;
+                    st_lat_n += 1;
+                    st_lat_max = st_lat_max.max(lat);
+                    let iv = cur_interval_ms.unwrap_or(15.0);
+                    if lat > 2.0 * iv {
+                        pace_factor = (pace_factor * 1.15).min(3.0);
+                    } else if lat < iv {
+                        pace_factor = (pace_factor * 0.98).max(1.0);
+                    }
                     if op.GetResults().and_then(|r| r.Status()).map(|s| s != GattCommunicationStatus::Success).unwrap_or(true) {
                         notify_errors += 1;
                     }
@@ -495,8 +512,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     }
                 }
             }
-            pace = Duration::from_secs_f64((cur_interval_ms.unwrap_or(15.0) / 1000.0).max(0.008));
         }
+        pace = Duration::from_secs_f64((cur_interval_ms.unwrap_or(15.0) * pace_factor / 1000.0).max(0.008));
         let now_ms = t0.elapsed().as_millis() as u64;
         if matches!(msg, Some(Msg::MouseMove { .. })) {
             st_moves_in += 1;
@@ -569,8 +586,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             let secs = stat_t.elapsed().as_secs_f64();
             if st_moves_in > 0 {
                 log(format!(
-                    "rate: hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms, inflight max {}, notify errors {}",
-                    st_moves_in as f64 / secs, st_motion as f64 / secs, st_reports as f64 / secs, pace.as_secs_f64() * 1000.0, st_inflight_max, notify_errors
+                    "rate: hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms, inflight max {}, notify completion avg {:.1} ms max {:.1} ms, notify errors {}",
+                    st_moves_in as f64 / secs, st_motion as f64 / secs, st_reports as f64 / secs, pace.as_secs_f64() * 1000.0, st_inflight_max,
+                    if st_lat_n > 0 { st_lat_sum / st_lat_n as f64 } else { 0.0 }, st_lat_max, notify_errors
                 ));
             }
             stat_t = Instant::now();
@@ -578,6 +596,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             st_reports = 0;
             st_motion = 0;
             st_inflight_max = 0;
+            st_lat_sum = 0.0;
+            st_lat_n = 0;
+            st_lat_max = 0.0;
         }
         if notify_errors > 0 && notify_errors % 100 == 1 {
             log(format!("notify failures so far: {notify_errors}"));
