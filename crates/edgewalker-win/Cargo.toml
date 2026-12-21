@@ -1,0 +1,12 @@
+[package]
+name = "edgewalker-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Foundation", "Foundation_Collections", "Storage_Streams",
+  "Devices_Bluetooth", "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Bluetooth_Advertisement", "Devices_Enumeration", "Devices_Radios",
+] }
