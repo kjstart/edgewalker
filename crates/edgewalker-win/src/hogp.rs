@@ -353,6 +353,12 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut last_flush = Instant::now();
     let mut last_pointer = (bounds.w / 2.0, bounds.h / 2.0);
     let mut notify_errors = 0u64;
+    // diagnostics (counts only)
+    let mut stat_t = Instant::now();
+    let (mut st_moves_in, mut st_reports, mut st_motion) = (0u64, 0u64, 0u64);
+    let mut st_inflight_max = 0usize;
+    let mut last_param_poll = Instant::now();
+    let mut cur_interval_ms: Option<f64> = None;
     let mut warned_others = false;
 
     // Notifications are queued without waiting for each one (waiting cost
@@ -415,6 +421,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     }
                     pace = Duration::from_secs_f64((info.conn_interval_ms.unwrap_or(10.0) / 1000.0).max(0.008));
                     log(format!("Mac connected: {:?} interval={:?} ms → pointer reports every {:.1} ms", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0));
+                    cur_interval_ms = info.conn_interval_ms;
                     connected = Some((id, dev));
                     while out_rx.try_recv().is_ok() {} // never replay stale input
                     let _ = model.set_accepting(true);
@@ -469,7 +476,27 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             }
         }
         let (kb_client, rel_client, abs_client) = clients.clone().unwrap();
+        // Follow the live connection interval: queuing faster than the link
+        // drains only builds a backlog (NotifyValue completes when queued).
+        if last_param_poll.elapsed() >= Duration::from_millis(500) {
+            last_param_poll = Instant::now();
+            if let Some((_, Some(d))) = &connected {
+                let iv = d.GetConnectionParameters().ok().map(|c| (c.ConnectionInterval().unwrap_or(0), c.ConnectionLatency().unwrap_or(0)));
+                if let Some((raw, lat)) = iv {
+                    let ms = raw as f64 * 1.25;
+                    if raw != 0 && cur_interval_ms != Some(ms) {
+                        log(format!("connection interval -> {ms:.2} ms (peripheral latency {lat})"));
+                        cur_interval_ms = Some(ms);
+                    }
+                }
+            }
+            pace = Duration::from_secs_f64((cur_interval_ms.unwrap_or(15.0) / 1000.0).max(0.008));
+        }
         let now_ms = t0.elapsed().as_millis() as u64;
+        if matches!(msg, Some(Msg::MouseMove { .. })) {
+            st_moves_in += 1;
+        }
+        st_inflight_max = st_inflight_max.max(inflight.len());
         let mut todo: Vec<Msg> = Vec::new();
         match msg {
             Some(Msg::MouseMove { dx: a, dy: b }) => {
@@ -509,6 +536,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                             None => continue,
                         },
                     };
+                    st_reports += 1;
+                    if matches!(r, Report::MouseAbs(_)) || matches!(m, Msg::MouseMove { .. }) {
+                        st_motion += 1;
+                    }
                     send(&r, client, &mut inflight, &mut notify_errors);
                 }
             }
@@ -521,6 +552,20 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         }
         // No receiver watchdog here: the model runs in-process, so silence
         // just means no input; link loss is detected by unsubscribe/disconnect.
+        if stat_t.elapsed() >= Duration::from_secs(2) {
+            let secs = stat_t.elapsed().as_secs_f64();
+            if st_moves_in > 0 {
+                log(format!(
+                    "rate: hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms, inflight max {}, notify errors {}",
+                    st_moves_in as f64 / secs, st_motion as f64 / secs, st_reports as f64 / secs, pace.as_secs_f64() * 1000.0, st_inflight_max, notify_errors
+                ));
+            }
+            stat_t = Instant::now();
+            st_moves_in = 0;
+            st_reports = 0;
+            st_motion = 0;
+            st_inflight_max = 0;
+        }
         if notify_errors > 0 && notify_errors % 100 == 1 {
             log(format!("notify failures so far: {notify_errors}"));
         }
