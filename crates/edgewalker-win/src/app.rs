@@ -585,7 +585,10 @@ fn on_command(id: usize) {
 
 fn on_link_event(ev: LinkEvent) {
     match ev {
-        LinkEvent::Up { peer, sas, trusted, info } => {
+        LinkEvent::Up { peer, sas, trusted: _, info } => {
+            // Judge trust against the current settings, not the link thread's
+            // start-up snapshot (pairing may have happened since).
+            let trusted = with_app(|a| a.settings.trusted_key() == Some(peer)).unwrap_or(false);
             log(format!(
                 "link up: Mac {} addr={:012X} att_mtu={} conn_interval={:?} ms (request: {}) trusted={trusted}",
                 fingerprint(&peer),
