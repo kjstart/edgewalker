@@ -22,7 +22,7 @@ pub const ABS_MAX: u16 = 32767;
 pub const HID_INFORMATION: [u8; 4] = [0x11, 0x01, 0x00, 0x03];
 
 #[rustfmt::skip]
-pub const REPORT_MAP: &[u8] = &[
+const KEYBOARD_AND_ABS_MOUSE: &[u8] = &[
     // ---- Keyboard, report 1: modifiers, reserved, 6 keys; LED output ----
     0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, KEYBOARD_REPORT_ID,
     0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
@@ -46,6 +46,10 @@ pub const REPORT_MAP: &[u8] = &[
     0x05, 0x0C, 0x0A, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01,
     0x81, 0x06,                                     // AC Pan (horizontal)
     0xC0, 0xC0,
+];
+
+#[rustfmt::skip]
+const REL_MOUSE: &[u8] = &[
     // ---- Mouse, report 3: relative X/Y (fallback) ----
     0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, MOUSE_REL_REPORT_ID,
     0x09, 0x01, 0xA1, 0x00,
@@ -60,11 +64,27 @@ pub const REPORT_MAP: &[u8] = &[
     0xC0, 0xC0,
 ];
 
+/// The HID report descriptor for a pointer mode. `AbsoluteOnly` declares a
+/// single (absolute) mouse so buttons, wheel and motion all come from one
+/// device; the other modes declare both an absolute and a relative mouse.
+pub fn report_map(mode: PointerMode) -> Vec<u8> {
+    let mut v = KEYBOARD_AND_ABS_MOUSE.to_vec();
+    if mode != PointerMode::AbsoluteOnly {
+        v.extend_from_slice(REL_MOUSE);
+    }
+    v
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointerMode {
+    /// Absolute motion; buttons/wheel (and drags) on the relative mouse.
     Absolute,
+    /// Relative mouse only is used; the controller estimates the position.
     Relative,
+    /// Experimental: one absolute mouse carries motion, buttons and wheel
+    /// (needs re-pairing when switching to or from it: the report map differs).
+    AbsoluteOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,10 +153,14 @@ impl HidState {
         // absolute mode moves with relative reports too.
         let mode = if self.mode == PointerMode::Absolute && self.buttons != 0 { PointerMode::Relative } else { self.mode };
         match mode {
-            PointerMode::Absolute => {
+            PointerMode::Absolute | PointerMode::AbsoluteOnly => {
                 let x = Self::abs_coord(self.pos.0, self.bounds.x, self.bounds.w).to_le_bytes();
                 let y = Self::abs_coord(self.pos.1, self.bounds.y, self.bounds.h).to_le_bytes();
-                Report::MouseAbs([0, x[0], x[1], y[0], y[1], 0, 0])
+                if mode == PointerMode::AbsoluteOnly {
+                    Report::MouseAbs([self.buttons, x[0], x[1], y[0], y[1], wheel as u8, pan as u8])
+                } else {
+                    Report::MouseAbs([0, x[0], x[1], y[0], y[1], 0, 0])
+                }
             }
             PointerMode::Relative => {
                 let dx = (self.pos.0 - self.rel_sent.0).round();
@@ -226,7 +250,8 @@ impl HidState {
         self.keys.clear();
         self.modifiers = 0;
         self.buttons = 0;
-        vec![self.keyboard(), self.buttons_wheel(0, 0)]
+        let m = if self.mode == PointerMode::AbsoluteOnly { self.mouse(0, 0) } else { self.buttons_wheel(0, 0) };
+        vec![self.keyboard(), m]
     }
 }
 
@@ -272,10 +297,13 @@ mod tests {
 
     #[test]
     fn descriptor_lengths_match_reports() {
-        let b = input_bits(REPORT_MAP);
+        let b = input_bits(&report_map(PointerMode::Absolute));
         assert_eq!(b[&KEYBOARD_REPORT_ID], 8 * 8);
         assert_eq!(b[&MOUSE_ABS_REPORT_ID], 7 * 8);
         assert_eq!(b[&MOUSE_REL_REPORT_ID], 7 * 8);
+        let b = input_bits(&report_map(PointerMode::AbsoluteOnly));
+        assert_eq!(b.len(), 2, "keyboard + one mouse");
+        assert_eq!(b[&MOUSE_ABS_REPORT_ID], 7 * 8);
     }
 
     #[test]
@@ -376,6 +404,19 @@ mod tests {
         assert_eq!(edge, Edge::Left);
         router.handle(Input::RemoteReturned { edge, pos }, 1301);
         assert_eq!(router.target(), Target::Local);
+    }
+
+    #[test]
+    fn absolute_only_keeps_buttons_motion_and_wheel_on_one_report() {
+        let mut h = HidState::new(PointerMode::AbsoluteOnly, B, false);
+        assert_eq!(h.apply(Inject::Button { button: 0, down: true, x: 0.0, y: 0.0, clicks: 1 }), Some(Report::MouseAbs([1, 0, 0, 0, 0, 0, 0])));
+        assert_eq!(h.apply(Inject::MoveTo { x: 1511.0, y: 981.0, drag: Some(0) }), Some(Report::MouseAbs([1, 0xFF, 0x7F, 0xFF, 0x7F, 0, 0])));
+        assert_eq!(h.apply(Inject::Button { button: 0, down: false, x: 1511.0, y: 981.0, clicks: 1 }), Some(Report::MouseAbs([0, 0xFF, 0x7F, 0xFF, 0x7F, 0, 0])));
+        match h.apply(Inject::Wheel { dx: 0, dy: 120 }) {
+            Some(Report::MouseAbs(r)) => assert_eq!(r[5] as i8, 1),
+            other => panic!("{other:?}"),
+        }
+        assert!(h.release_all().iter().all(|r| !matches!(r, Report::MouseRel(_))));
     }
 
     #[test]

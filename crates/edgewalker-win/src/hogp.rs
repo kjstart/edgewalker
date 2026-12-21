@@ -75,7 +75,8 @@ type Ev = Arc<dyn Fn(LinkEvent) + Send + Sync>;
 struct Chars {
     keyboard: GattLocalCharacteristic,
     mouse_abs: GattLocalCharacteristic,
-    mouse_rel: GattLocalCharacteristic,
+    /// Absent in `AbsoluteOnly` mode (single-mouse report map).
+    mouse_rel: Option<GattLocalCharacteristic>,
 }
 
 fn e(step: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -203,7 +204,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     let provider = r.ServiceProvider().map_err(e("provider"))?;
     let svc = provider.Service().map_err(e("service"))?;
     static_read(&svc, HID_INFORMATION, &hid::HID_INFORMATION, prot, "HID information")?;
-    static_read(&svc, REPORT_MAP, hid::REPORT_MAP, prot, "report map")?;
+    static_read(&svc, REPORT_MAP, &hid::report_map(p.pointer_mode), prot, "report map")?;
     sink(&svc, HID_CONTROL_POINT, GattCharacteristicProperties::WriteWithoutResponse, prot, None, "control point")?;
     sink(&svc, PROTOCOL_MODE, GattCharacteristicProperties::Read | GattCharacteristicProperties::WriteWithoutResponse, prot, Some(vec![1]), "protocol mode")?;
     let (keyboard, lk) = input_report(&svc, hid::KEYBOARD_REPORT_ID, 8, prot, dirty.clone())?;
@@ -217,7 +218,13 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     )?;
     add_report_reference(&led, hid::KEYBOARD_REPORT_ID, 2, prot)?;
     let (mouse_abs, la) = input_report(&svc, hid::MOUSE_ABS_REPORT_ID, 7, prot, dirty.clone())?;
-    let (mouse_rel, lr) = input_report(&svc, hid::MOUSE_REL_REPORT_ID, 7, prot, dirty)?;
+    let (mouse_rel, lr) = if p.pointer_mode == PointerMode::AbsoluteOnly {
+        (None, Arc::new(Mutex::new(vec![0u8; 7])))
+    } else {
+        let (c, l) = input_report(&svc, hid::MOUSE_REL_REPORT_ID, 7, prot, dirty)?;
+        (Some(c), l)
+    };
+    log(format!("report map: {:?} layout, {} bytes", p.pointer_mode, hid::report_map(p.pointer_mode).len()));
 
     // Battery service: some hosts expect it next to HID.
     let battery = (|| -> Result<GattServiceProvider, String> {
@@ -315,11 +322,14 @@ pub fn set_pointer_scale(v: f64) {
     SCALE_BITS.store(v.to_bits(), Ordering::Relaxed);
 }
 
-fn lookup_clients(c: &Chars, host: &str, mode: PointerMode) -> Option<(GattSubscribedClient, GattSubscribedClient, Option<GattSubscribedClient>)> {
+fn lookup_clients(c: &Chars, host: &str, mode: PointerMode) -> Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> {
     let h = Some(host.to_string());
     let kb = host_client(&c.keyboard, &h)?.0;
-    let rel = host_client(&c.mouse_rel, &h)?.0;
-    let abs = if mode == PointerMode::Absolute { Some(host_client(&c.mouse_abs, &h)?.0) } else { None };
+    let rel = match &c.mouse_rel {
+        Some(r) => Some(host_client(r, &h)?.0),
+        None => None,
+    };
+    let abs = if mode != PointerMode::Relative { Some(host_client(&c.mouse_abs, &h)?.0) } else { None };
     Some((kb, rel, abs))
 }
 
@@ -377,7 +387,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // notifications take long to complete (link not draining), decays back.
     let mut pace_factor = 1.0f64;
     let (mut st_lat_sum, mut st_lat_n, mut st_lat_max) = (0f64, 0u64, 0f64);
-    let mut clients: Option<(GattSubscribedClient, GattSubscribedClient, Option<GattSubscribedClient>)> = None;
+    let mut clients: Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> = None;
     let mut scale_bits = p.pointer_scale.to_bits();
     SCALE_BITS.store(scale_bits, Ordering::Relaxed);
 
@@ -385,7 +395,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         let (c, bytes, slot): (&GattLocalCharacteristic, Vec<u8>, usize) = match r {
             Report::Keyboard(b) => (&pubd.chars.keyboard, b.to_vec(), 0),
             Report::MouseAbs(b) => (&pubd.chars.mouse_abs, b.to_vec(), 1),
-            Report::MouseRel(b) => (&pubd.chars.mouse_rel, b.to_vec(), 2),
+            Report::MouseRel(b) => match &pubd.chars.mouse_rel {
+                Some(c) => (c, b.to_vec(), 2),
+                None => return,
+            },
         };
         *pubd.last[slot].lock().unwrap() = bytes.clone();
         match to_buffer(&bytes).and_then(|buf| c.NotifyValueForSubscribedClientAsync(&buf, client)) {
@@ -401,9 +414,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // ---- connection / subscription state
         if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
             clients = None;
-            let mouse_chr = if p.pointer_mode == PointerMode::Absolute { &pubd.chars.mouse_abs } else { &pubd.chars.mouse_rel };
-            let now = host_client(&pubd.chars.keyboard, &p.host)
-                .filter(|_| host_client(mouse_chr, &p.host).is_some() && host_client(&pubd.chars.mouse_rel, &p.host).is_some());
+            let abs_ok = p.pointer_mode == PointerMode::Relative || host_client(&pubd.chars.mouse_abs, &p.host).is_some();
+            let rel_ok = pubd.chars.mouse_rel.as_ref().is_none_or(|r| host_client(r, &p.host).is_some());
+            let now = host_client(&pubd.chars.keyboard, &p.host).filter(|_| abs_ok && rel_ok);
             let others = other_clients(&pubd.chars.keyboard, &p.host);
             if others > 0 && p.host.is_some() && !warned_others {
                 log(format!("{others} other Bluetooth host(s) subscribed; they receive nothing"));
@@ -563,7 +576,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 if let Some(r) = hid.apply(i) {
                     let client = match r {
                         Report::Keyboard(_) => &kb_client,
-                        Report::MouseRel(_) => &rel_client,
+                        Report::MouseRel(_) => match &rel_client {
+                            Some(c) => c,
+                            None => continue,
+                        },
                         Report::MouseAbs(_) => match &abs_client {
                             Some(c) => c,
                             None => continue,

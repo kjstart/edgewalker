@@ -832,6 +832,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
     let mut address = None;
     let mut paused = false;
     let mut pair = false;
+    let mut pointer_mode_override: Option<edgewalker_core::hid::PointerMode> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -841,6 +842,16 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
             }
             "--paused" => paused = true,
             "--pair" if hid_mode => pair = true,
+            "--pointer-mode" if hid_mode => {
+                let v = it.next().ok_or("--pointer-mode needs absolute | relative | absolute_only")?;
+                use edgewalker_core::hid::PointerMode as P;
+                pointer_mode_override = Some(match v.as_str() {
+                    "absolute" => P::Absolute,
+                    "relative" => P::Relative,
+                    "absolute_only" => P::AbsoluteOnly,
+                    _ => return Err(format!("unknown pointer mode {v}")),
+                });
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -886,7 +897,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
                         mac_width: settings.mac_width,
                         mac_height: settings.mac_height,
                         pointer_scale: settings.pointer_scale,
-                        pointer_mode: settings.pointer_mode,
+                        pointer_mode: pointer_mode_override.unwrap_or(settings.pointer_mode),
                         invert_wheel: settings.invert_wheel,
                         host: if pair { None } else { settings.hid_host.clone() },
                         pairing: pair,
