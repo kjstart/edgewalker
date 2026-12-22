@@ -316,6 +316,29 @@ fn host_client(c: &GattLocalCharacteristic, host: &Option<String>) -> Option<(Ga
 }
 
 
+/// Remove Windows' own Bluetooth pairing with a forgotten Mac (Bluetooth LE
+/// and classic, same address), so the Mac can pair afresh after it forgets
+/// this PC too. Runs on its own thread: unpairing can take a second or two.
+fn unpair_windows(id: String) {
+    std::thread::spawn(move || {
+        let le = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
+        let Some(le) = le else {
+            hlog(&format!("unpair {id}: device not found"));
+            return;
+        };
+        let addr = le.BluetoothAddress().ok();
+        let r = le.DeviceInformation().and_then(|d| d.Pairing()).and_then(|p| if p.IsPaired()? { p.UnpairAsync()?.join().and_then(|r| r.Status()).map(|s| format!("{s:?}")) } else { Ok("not paired".into()) });
+        hlog(&format!("Windows pairing (LE) removed: {r:?}"));
+        if let Some(a) = addr {
+            let c = BluetoothDevice::FromBluetoothAddressAsync(a).ok().and_then(|op| op.join().ok());
+            if let Some(c) = c {
+                let r = c.DeviceInformation().and_then(|d| d.Pairing()).and_then(|p| if p.IsPaired()? { p.UnpairAsync()?.join().and_then(|r| r.Status()).map(|s| format!("{s:?}")) } else { Ok("not paired".into()) });
+                hlog(&format!("Windows pairing (classic) removed: {r:?}"));
+            }
+        }
+    });
+}
+
 /// True when the Mac with this device id has a live Bluetooth link now.
 /// Windows keeps a bonded Mac listed as subscribed after it disconnects or
 /// forgets this PC, so a subscription alone does not mean it is there.
@@ -538,6 +561,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         }
         // ---- tray commands
         if FORGET.swap(false, Ordering::SeqCst) {
+            for h in &p.hosts {
+                unpair_windows(h.clone());
+            }
             forgotten.extend(p.hosts.drain(..));
             devs.clear();
             connected = None;
@@ -568,6 +594,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 HostCmd::Forget(id) => {
                     p.hosts.retain(|h| h != id);
                     forgotten.insert(id.clone());
+                    unpair_windows(id.clone());
                     devs.remove(id);
                     log(format!("forgot paired Mac {}", names.get(id).cloned().unwrap_or_else(|| id.clone())));
                     if connected.as_ref().is_some_and(|(c, _)| c == id) {

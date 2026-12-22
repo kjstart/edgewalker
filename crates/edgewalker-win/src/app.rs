@@ -1017,7 +1017,7 @@ fn on_command(id: usize) {
         }
         ID_ABOUT if open_ui_ok(Some("about")) => {}
         ID_FORGET => {
-            let q = wide("Forget the paired Mac?\n\nThis PC stops sending it keyboard and mouse input now. Also remove this PC on the Mac: System Settings › Bluetooth › (i) › Forget This Device.");
+            let q = wide("Forget the paired Mac?\n\nThis PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. Also remove this PC on the Mac: System Settings › Bluetooth › (i) › Forget This Device.");
             let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(q.as_ptr()), w!("Edgewalker"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
             if r == IDYES {
                 forget_mac();

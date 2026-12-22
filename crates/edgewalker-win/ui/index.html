@@ -687,7 +687,7 @@ $("macList").addEventListener("click", async e => {
   if (!mac) return;
   if (b.dataset.act === "rename") askName(id);
   if (b.dataset.act === "forget" && await confirmBox(`Forget ${mac.name}?`,
-      "This PC stops sending it keyboard and mouse input now. On that Mac, also remove this PC in System Settings › Bluetooth, or it keeps connecting.",
+      "This PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. On that Mac, also remove this PC in System Settings › Bluetooth before you pair it again.",
       "Forget")) send("forgetHost", { key: id });
 });
 
