@@ -485,15 +485,28 @@ fn show_menu() {
         add(ID_EDGE_BOTTOM, "Mac is BELOW", MF_STRING | chk(edge == Edge::Bottom));
         add(ID_SWAP, "Alt → Command, Win → Option (PC keyboard layout)", MF_STRING | chk(swap));
         add(0, "", MF_SEPARATOR);
-        add(0, "Mac pointer speed", MF_STRING | MF_GRAYED);
-        for (i, v) in SPEEDS.iter().enumerate() {
-            add(ID_SPEED + i, &format!("    × {v}"), MF_STRING | chk((scale - v).abs() < 1e-6));
-        }
-        add(0, "", MF_SEPARATOR);
-        add(0, "Mac pointer update interval", MF_STRING | MF_GRAYED);
-        for (i, v) in INTERVALS.iter().enumerate() {
-            add(ID_INTERVAL + i, &format!("    {v} ms"), MF_STRING | chk((interval - v).abs() < 1e-6));
-        }
+        // Presets in submenus; any other value: "Custom…" opens the settings
+        // file, and a saved change is applied within a second (no restart).
+        let submenu = |title: &str, items: Vec<(usize, String, bool)>| {
+            let Ok(sm) = CreatePopupMenu() else { return };
+            for (id, text, on) in items {
+                let t = wide(&text);
+                let _ = AppendMenuW(sm, MF_STRING | chk(on), id, PCWSTR(t.as_ptr()));
+            }
+            let _ = AppendMenuW(sm, MF_SEPARATOR, 0, None);
+            let t = wide("Custom value… (settings file, applied on save)");
+            let _ = AppendMenuW(sm, MF_STRING, ID_SETTINGS, PCWSTR(t.as_ptr()));
+            let t = wide(title);
+            let _ = AppendMenuW(m, MF_STRING | MF_POPUP, sm.0 as usize, PCWSTR(t.as_ptr()));
+        };
+        submenu(
+            &format!("Mac pointer speed: × {scale}"),
+            SPEEDS.iter().enumerate().map(|(i, v)| (ID_SPEED + i, format!("× {v}"), (scale - v).abs() < 1e-6)).collect(),
+        );
+        submenu(
+            &format!("Mac pointer update interval: {interval} ms"),
+            INTERVALS.iter().enumerate().map(|(i, v)| (ID_INTERVAL + i, format!("{v} ms"), (interval - v).abs() < 1e-6)).collect(),
+        );
         add(0, "", MF_SEPARATOR);
         add(ID_SETTINGS, "Open settings file (hotkeys)…", MF_STRING);
         add(ID_FORGET, "Forget paired Mac", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
@@ -579,7 +592,7 @@ fn on_command(id: usize) {
             unsafe {
                 ShellExecuteW(None, w!("open"), w!("notepad.exe"), PCWSTR(p.as_ptr()), None, SW_SHOWNORMAL);
             }
-            log("edit hotkeys in the settings file, then restart Edgewalker");
+            log("settings file opened: pointer_scale and hid_report_interval_ms apply when saved; other fields after a restart");
         }
         ID_FORGET => {
             // Takes effect at the next start: then only `--pair` accepts a Mac.
@@ -727,7 +740,53 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 /// Detect a silently removed hook (Windows drops hooks that time out): if we
 /// think the Mac is in control but the real cursor wandered off the park
 /// point, recover local input and reinstall the hooks.
+/// Apply pointer_scale / hid_report_interval_ms edited in the settings file
+/// while running (checked from the watchdog timer, by modification time).
+fn reload_live_settings() {
+    static LAST: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
+    let path = crate::config::path();
+    let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return };
+    {
+        let mut last = LAST.lock().unwrap();
+        let first = last.is_none();
+        if *last == Some(mtime) {
+            return;
+        }
+        *last = Some(mtime);
+        if first {
+            return;
+        }
+    }
+    let Ok(new) = Settings::load(&path) else {
+        log("settings file has an error; live values not changed");
+        return;
+    };
+    with_app(|a| {
+        let s = new.pointer_scale;
+        if (s - a.settings.pointer_scale).abs() > 1e-9 {
+            if (0.05..=5.0).contains(&s) {
+                a.settings.pointer_scale = s;
+                crate::hogp::set_pointer_scale(s);
+                log(format!("pointer_scale -> {s}"));
+            } else {
+                log(format!("pointer_scale {s} ignored (allowed 0.05 – 5)"));
+            }
+        }
+        let iv = new.hid_report_interval_ms;
+        if (iv - a.settings.hid_report_interval_ms).abs() > 1e-9 {
+            if (crate::hogp::MIN_REPORT_INTERVAL_MS..=50.0).contains(&iv) {
+                a.settings.hid_report_interval_ms = iv;
+                crate::hogp::set_report_interval(iv);
+                log(format!("hid_report_interval_ms -> {iv}"));
+            } else {
+                log(format!("hid_report_interval_ms {iv} ignored (allowed {} – 50)", crate::hogp::MIN_REPORT_INTERVAL_MS));
+            }
+        }
+    });
+}
+
 fn watchdog() {
+    reload_live_settings();
     let suspect = with_app(|a| {
         if a.router.target() != Target::Remote {
             a.hook_suspect = 0;
