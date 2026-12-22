@@ -50,6 +50,9 @@ pub struct Settings {
     pub mac_height: u32,
     /// Standard-HID mode: absolute (exact return edge) or relative pointer.
     pub pointer_mode: crate::hid::PointerMode,
+    /// Standard-HID mode: pointer report period in ms. Keep it at or above
+    /// what the Mac consumes (~60/s): faster sends queue up and lag.
+    pub hid_report_interval_ms: f64,
     /// Standard-HID mode: WinRT device id of the paired Mac.
     pub hid_host: Option<String>,
 }
@@ -70,6 +73,7 @@ impl Default for Settings {
             mac_width: 1512,
             mac_height: 982,
             pointer_mode: crate::hid::PointerMode::AbsoluteOnly,
+            hid_report_interval_ms: 17.0,
             hid_host: None,
         }
     }

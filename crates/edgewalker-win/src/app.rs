@@ -906,6 +906,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
                         mac_height: settings.mac_height,
                         pointer_scale: settings.pointer_scale,
                         pointer_mode: settings.pointer_mode,
+                        report_interval_ms: settings.hid_report_interval_ms,
                         invert_wheel: settings.invert_wheel,
                         host: if pair { None } else { settings.hid_host.clone() },
                         pairing: pair,

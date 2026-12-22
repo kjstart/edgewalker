@@ -62,6 +62,8 @@ pub struct HogpParams {
     pub mac_height: u32,
     pub pointer_scale: f64,
     pub pointer_mode: PointerMode,
+    /// Pointer report period; must stay below what the Mac consumes.
+    pub report_interval_ms: f64,
     pub invert_wheel: bool,
     /// Device id (WinRT) of the paired Mac; None = not paired yet.
     pub host: Option<String>,
@@ -296,6 +298,7 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
         mac_height: 982,
         pointer_scale: 1.0,
         pointer_mode: PointerMode::Absolute,
+        report_interval_ms: 17.0,
         invert_wheel: false,
         host: None,
         pairing: false,
@@ -381,7 +384,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // One motion report in flight at most: newer motion is coalesced into
     // the next report instead of queueing behind it (queued absolute
     // positions only add lag).
-    const MAX_INFLIGHT: usize = 1;
+    // Safety bound only: the fixed report period below is what prevents a
+    // backlog (completion only means "queued", measured: 116
+    // sends/s completed fine while the Mac lagged 3 s behind).
+    const MAX_INFLIGHT: usize = 3;
     let mut inflight: std::collections::VecDeque<(windows_future::IAsyncOperation<GattClientNotificationResult>, Instant)> = Default::default();
     // Adaptive pacing: pace = interval × factor; factor rises when
     // notifications take long to complete (link not draining), decays back.
@@ -541,7 +547,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 }
             }
         }
-        pace = Duration::from_secs_f64((cur_interval_ms.unwrap_or(15.0) * pace_factor / 1000.0).max(0.008));
+        let _ = pace_factor;
+        pace = Duration::from_secs_f64(p.report_interval_ms.max(cur_interval_ms.unwrap_or(15.0)) / 1000.0);
         let now_ms = t0.elapsed().as_millis() as u64;
         if matches!(msg, Some(Msg::MouseMove { .. })) {
             st_moves_in += 1;
@@ -563,16 +570,11 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 todo.push(other);
             }
         }
-        // Cadence locked to the radio: a notification completes when its
-        // connection event has carried it (measured 4-8 ms), so sending the
-        // freshest motion right after the previous one completed puts exactly
-        // one report in every connection event. The floor (0.3 x interval)
-        // only guards against completions that come early; a longer floor
-        // made 1 in 3 reports miss the next event (Mac browser measurement
-        // 34 % of frame gaps > 25 ms vs 1 % for a direct mouse).
-        let tick_due = Instant::now() >= next_tick;
-        if (dx != 0 || dy != 0) && tick_due && inflight.len() < MAX_INFLIGHT {
-            next_tick = Instant::now() + pace.mul_f64(0.3);
+        // Fixed period while moving (no faster than one report per `pace`);
+        // after an idle pause the first report goes out at once.
+        let now_t = Instant::now();
+        if (dx != 0 || dy != 0) && now_t >= next_tick && inflight.len() < MAX_INFLIGHT {
+            next_tick = if now_t.duration_since(next_tick) < pace { next_tick + pace } else { now_t + pace };
             todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
             dx = 0;
             dy = 0;
