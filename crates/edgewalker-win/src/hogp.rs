@@ -245,7 +245,11 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
 
     let ap = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
     ap.SetIsConnectable(true).map_err(e("adv"))?;
-    ap.SetIsDiscoverable(p.pairing || p.host.is_none()).map_err(e("adv"))?;
+    // Always discoverable: with IsDiscoverable=false the WinRT advertisement
+    // can stay in Created and the bonded Mac cannot reconnect (measured
+    // windows-ble-hid notes the same). Other hosts may see the
+    // PC, but only the paired `hid_host` ever receives reports.
+    ap.SetIsDiscoverable(true).map_err(e("adv"))?;
     provider
         .AdvertisementStatusChanged(&TypedEventHandler::new(|_p: Ref<GattServiceProvider>, a: Ref<GattServiceProviderAdvertisementStatusChangedEventArgs>| {
             if let Some(a) = a.as_ref() {
@@ -263,7 +267,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
         std::thread::sleep(Duration::from_millis(50));
     }
     log(format!(
-        "HID service advertising: {:?} (discoverable={})",
+        "HID service advertising: {:?} (pairing mode={})",
         provider.AdvertisementStatus().map_err(e("status"))?,
         p.pairing || p.host.is_none()
     ));
