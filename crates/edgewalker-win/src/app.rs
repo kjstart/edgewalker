@@ -294,10 +294,20 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     r
 }
 
+/// Set while the app window records a new shortcut: keys then go to the
+/// window untouched (only while this PC has the input), so the current
+/// shortcut can be typed without triggering it.
+static RECORDING_HOTKEY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn stop_hotkey_recording() {
+    RECORDING_HOTKEY.store(false, Ordering::SeqCst);
+}
+
 unsafe fn keyboard_proc_inner(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        if kb.dwExtraInfo != MAGIC {
+        let recording = RECORDING_HOTKEY.load(Ordering::Relaxed) && with_app(|a| a.router.target() == Target::Local).unwrap_or(false);
+        if kb.dwExtraInfo != MAGIC && !recording {
             crate::hogp::note_key_hook();
             let up = kb.flags.0 & LLKHF_UP.0 != 0;
             let swallow = match key_usage(kb) {
@@ -623,6 +633,38 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             let Some(on) = flag else { return };
             with_app(|a| a.settings.modifier_preset = if on { ModifierPreset::SwapAltWin } else { ModifierPreset::Identity });
             rebuild_router();
+        }
+        ("set", Some("switchHotkey")) | ("set", Some("panicHotkey")) => {
+            let Some(combo) = value.and_then(|v| v.as_str()) else { return };
+            let err = with_app(|a| {
+                let mut s = a.settings.clone();
+                if key == Some("switchHotkey") {
+                    s.switch_hotkey = combo.to_string();
+                } else {
+                    s.panic_hotkey = combo.to_string();
+                }
+                match s.router_config() {
+                    Ok(_) => {
+                        a.settings = s;
+                        None
+                    }
+                    Err(e) => Some(e),
+                }
+            })
+            .flatten();
+            match err {
+                Some(e) => {
+                    let msg = if e.contains("must differ") { "The two shortcuts must be different.".to_string() } else { format!("Not saved: {e}") };
+                    crate::ui::post_error(&msg);
+                }
+                None => {
+                    log(&format!("hotkey {} set to {combo}", key.unwrap_or("")));
+                    rebuild_router();
+                }
+            }
+        }
+        ("recordHotkeys", _) => {
+            RECORDING_HOTKEY.store(flag.unwrap_or(false), Ordering::SeqCst);
         }
         ("set", Some("invertWheel")) => {
             let Some(on) = flag else { return };

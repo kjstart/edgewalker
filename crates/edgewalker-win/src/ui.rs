@@ -61,6 +61,11 @@ pub fn push_state() {
     }
 }
 
+/// Show an error line on the page (e.g. a rejected shortcut).
+pub fn post_error(msg: &str) {
+    post(&serde_json::json!({ "error": msg }));
+}
+
 fn post(v: &serde_json::Value) {
     UI.with(|u| {
         if let Some(u) = u.borrow().as_ref() {
@@ -236,6 +241,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_CLOSE => {
             // Free the browser processes; the window is recreated on demand.
+            crate::app::stop_hotkey_recording();
             if let Some(u) = UI.with(|u| u.borrow_mut().take()) {
                 unsafe {
                     let _ = u.controller.Close();
