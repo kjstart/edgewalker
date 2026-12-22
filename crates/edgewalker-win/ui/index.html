@@ -329,13 +329,13 @@
         <div class="pairing-live"><span class="pulse"></span><span>Waiting for the Mac to connect…</span>
           <span style="flex:1"></span><button class="btn" id="cancelPair">Stop pairing</button></div>
         <ol class="steps">
-          <li>Open System Settings › Bluetooth.</li>
-          <li>Under Nearby Devices, find <strong id="pcName2">this PC</strong> with a Bluetooth icon and a Connect button, and click Connect.</li>
-          <li>Skip the entry with a monitor icon (it pairs this PC as an audio device), and entries that already show Disconnect.</li>
+          <li>Turn Bluetooth off on every other Mac that is connected to this PC. While one is connected, a new Mac can't find this PC.</li>
+          <li>On the Mac you are pairing, open System Settings › Bluetooth. If <strong class="pcName">this PC</strong> is under My Devices, click (i) › Forget This Device, then turn Bluetooth off and on.</li>
+          <li>Under Nearby Devices, find <strong id="pcName2">this PC</strong> with a Bluetooth icon and click Connect. Skip the entry with a monitor icon: it pairs this PC as an audio device.</li>
           <li>If Keyboard Setup Assistant opens, close it.</li>
-          <li>Don't see it? While another Mac is connected, new Macs can't find this PC. Turn Bluetooth off on the other Macs until pairing is done; they reconnect when you turn it back on.</li>
-          <li>Pairing again a Mac you just forgot? Turn Bluetooth off and on on that Mac first: while it stays connected, this PC waits for a different Mac.</li>
+          <li>This page asks for a name for the Mac. Then turn Bluetooth back on on the other Macs; they reconnect by themselves.</li>
         </ol>
+        <p class="note">Pairing a Mac that is already in the list above? Click Forget on it first: that also removes it from Windows Bluetooth devices. If the Mac shows a nameless “Bluetooth device” instead of this PC, an old pairing is still on this PC: Forget it here and start again.</p>
       </div>
     </div>
     <p class="note">A keyboard shared through Edgewalker should not also be paired to the Mac on another channel: it lags on this PC.</p>
@@ -571,6 +571,7 @@ function render(s) {
   const first = !S;
   S = s;
   $("pcName2").textContent = s.computerName;
+  document.querySelectorAll(".pcName").forEach(e => e.textContent = s.computerName);
   const link = s.pairing ? ["warn", "Pairing…"] : !s.paired ? ["warn", "No Mac paired"]
     : s.connected ? ["ok", "Mac connected"] : ["", "Waiting for the Mac"];
   $("linkDot").className = "dot " + link[0]; $("linkText").textContent = link[1];

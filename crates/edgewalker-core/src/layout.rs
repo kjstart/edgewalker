@@ -68,6 +68,9 @@ pub struct Screen {
 pub struct Layout {
     /// `screens[0]` is this PC.
     pub screens: Vec<Screen>,
+    /// Pairs of Macs (device ids, either order) whose shared edge the person
+    /// switched off: the pointer does not cross there.
+    pub cut: Vec<(String, String)>,
 }
 
 /// Edges closer than this (layout units) count as touching.
@@ -88,11 +91,24 @@ impl Layout {
     }
 
     pub fn pc_only(pc_w: f64, pc_h: f64) -> Layout {
-        Layout { screens: vec![Screen { id: None, rect: LRect { x: 0.0, y: 0.0, w: pc_w, h: pc_h }, online: true }] }
+        Layout { screens: vec![Screen { id: None, rect: LRect { x: 0.0, y: 0.0, w: pc_w, h: pc_h }, online: true }], cut: Vec::new() }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.screens.iter().position(|s| s.id.as_deref() == Some(id))
+    }
+
+    /// True when the edge between screens `i` and `j` was switched off.
+    pub fn is_cut(&self, i: usize, j: usize) -> bool {
+        let (Some(a), Some(b)) = (self.screens.get(i).and_then(|s| s.id.as_deref()), self.screens.get(j).and_then(|s| s.id.as_deref())) else {
+            return false;
+        };
+        self.cut.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+    }
+
+    /// True when screens `i` and `j` share an edge segment (cut or not).
+    pub fn touching(&self, i: usize, j: usize) -> bool {
+        !self.shared(i, |k| k == j).is_empty()
     }
 
     pub fn online(&self, i: usize) -> bool {
@@ -138,7 +154,7 @@ impl Layout {
         let entry = edge.opposite();
         let mut best: Option<(usize, f64)> = None;
         for (i, s) in self.screens.iter().enumerate() {
-            if i == from {
+            if i == from || self.is_cut(from, i) {
                 continue;
             }
             let b = s.rect;
@@ -158,6 +174,11 @@ impl Layout {
     /// Where the pointer may leave screen `from`: per edge, the ranges
     /// (fractions 0..=1 of that edge) shared with a screen that `ok` allows.
     pub fn exits(&self, from: usize, ok: impl Fn(usize) -> bool) -> Vec<(Edge, f64, f64)> {
+        self.shared(from, |i| ok(i) && !self.is_cut(from, i))
+    }
+
+    /// Like `exits`, without looking at cut edges.
+    fn shared(&self, from: usize, ok: impl Fn(usize) -> bool) -> Vec<(Edge, f64, f64)> {
         let mut v = Vec::new();
         let Some(a) = self.screens.get(from).map(|s| s.rect) else { return v };
         for e in EDGES {
@@ -224,6 +245,26 @@ mod tests {
         // back from the Mac's left edge
         assert_eq!(l.neighbor(1, Edge::Left, 100.0).map(|n| (n.0, n.1)), Some((PC, Edge::Right)));
         assert!(l.neighbor(1, Edge::Right, 100.0).is_none());
+    }
+
+    #[test]
+    fn a_cut_edge_between_two_macs_stops_the_pointer() {
+        // PC, Mac A to its right, Mac B below A (touching A only).
+        let mut l = Layout::pc_only(1920.0, 1080.0);
+        l.screens.push(mac("a", 1920.0, -400.0, 1440.0, 900.0));
+        l.screens.push(mac("b", 1920.0, 500.0, 1440.0, 900.0));
+        assert_eq!(l.neighbor(1, Edge::Bottom, 2500.0).map(|n| n.0), Some(2));
+        assert!(l.touching(1, 2));
+        l.cut.push(("b".into(), "a".into()));
+        assert!(l.is_cut(1, 2) && l.is_cut(2, 1));
+        assert!(l.neighbor(1, Edge::Bottom, 2500.0).is_none());
+        assert!(l.neighbor(2, Edge::Top, 2500.0).is_none());
+        assert!(l.exits(1, |_| true).iter().all(|e| e.0 != Edge::Bottom));
+        assert!(l.touching(1, 2));
+        // the PC still reaches both
+        assert_eq!(l.neighbor(PC, Edge::Right, 0.0).map(|n| n.0), Some(1));
+        assert_eq!(l.neighbor(PC, Edge::Right, 1000.0).map(|n| n.0), Some(2));
+        assert!(l.unreachable().is_empty());
     }
 
     #[test]

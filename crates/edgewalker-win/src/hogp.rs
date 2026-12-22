@@ -260,10 +260,21 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
         let r = GattServiceProvider::CreateAsync(uuid16(BATTERY_SERVICE)).map_err(e("battery"))?.join().map_err(e("battery"))?;
         let bp = r.ServiceProvider().map_err(e("battery provider"))?;
         static_read(&bp.Service().map_err(e("battery svc"))?, BATTERY_LEVEL, &[100], GattProtectionLevel::Plain, "battery level")?;
-        let ap = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
-        ap.SetIsConnectable(true).map_err(e("adv"))?;
-        ap.SetIsDiscoverable(false).map_err(e("adv"))?;
-        bp.StartAdvertisingWithParameters(&ap).map_err(e("battery adv"))?;
+        // Publish only: the HID provider's advertisement already makes the PC
+        // connectable, and a second connectable advertising set is one more
+        // thing for the controller to schedule next to several links. Fall
+        // back to the old parameters if Windows rejects these.
+        let quiet = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
+        quiet.SetIsConnectable(false).map_err(e("adv"))?;
+        quiet.SetIsDiscoverable(false).map_err(e("adv"))?;
+        if let Err(x) = bp.StartAdvertisingWithParameters(&quiet) {
+            log(format!("battery service: publish without advertising failed ({x}); advertising it connectable"));
+            let ap = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
+            ap.SetIsConnectable(true).map_err(e("adv"))?;
+            ap.SetIsDiscoverable(false).map_err(e("adv"))?;
+            bp.StartAdvertisingWithParameters(&ap).map_err(e("battery adv"))?;
+        }
+        log(format!("battery service published: {:?}", bp.AdvertisementStatus().ok()));
         Ok(bp)
     })();
     if let Err(x) = &battery {
@@ -302,17 +313,51 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
 }
 
 /// Allowed subscriber for reports, if connected.
+///
+/// Windows can list one Mac more than once: the subscription of a link that
+/// has gone stays in the list next to the one of the new link. A report sent
+/// to the old one completes without error and reaches nobody, so take the
+/// subscription whose session is active, and the newest of those.
 fn host_client(c: &GattLocalCharacteristic, host: &Option<String>) -> Option<(GattSubscribedClient, String)> {
     let clients = c.SubscribedClients().ok()?;
+    let mut best: Option<(GattSubscribedClient, String, bool)> = None;
     for cl in clients {
-        let id = cl.Session().ok()?.DeviceId().ok()?.Id().ok()?.to_string();
-        match host {
-            Some(h) if *h == id => return Some((cl, id)),
-            Some(_) => {}
-            None => return Some((cl, id)),
+        let Ok(session) = cl.Session() else { continue };
+        let Some(id) = session.DeviceId().and_then(|d| d.Id()).ok().map(|i| i.to_string()) else { continue };
+        if host.as_ref().is_some_and(|h| *h != id) {
+            continue;
+        }
+        if host.is_none() && best.as_ref().is_some_and(|(_, b, _)| *b != id) {
+            continue;
+        }
+        let active = session.SessionStatus().ok() == Some(GattSessionStatus::Active);
+        if active || !best.as_ref().is_some_and(|(_, _, a)| *a) {
+            best = Some((cl, id, active));
         }
     }
-    None
+    best.map(|(cl, id, _)| (cl, id))
+}
+
+/// One line per subscription of a characteristic: device and session state.
+fn describe_clients(c: &GattLocalCharacteristic) -> String {
+    let Ok(clients) = c.SubscribedClients() else { return "unavailable".into() };
+    let v: Vec<String> = clients
+        .into_iter()
+        .map(|cl| match cl.Session() {
+            Ok(s) => {
+                let id = s.DeviceId().and_then(|d| d.Id()).map(|i| i.to_string()).unwrap_or_default();
+                let tail = id.rsplit('-').next().unwrap_or("?").to_string();
+                let st = match s.SessionStatus() {
+                    Ok(GattSessionStatus::Active) => "active",
+                    Ok(_) => "closed",
+                    Err(_) => "unknown",
+                };
+                format!("{tail} {st} mtu {}", cl.MaxNotificationSize().unwrap_or(0))
+            }
+            Err(_) => "no session".into(),
+        })
+        .collect();
+    format!("[{}]", v.join(", "))
 }
 
 
@@ -344,32 +389,79 @@ fn unpair_windows(id: String) {
 /// Windows close that link, so they are fetched once and kept. A status
 /// change marks the connection state dirty.
 struct LinkWatch {
-    devs: std::collections::HashMap<String, Option<BluetoothLEDevice>>,
+    devs: std::collections::HashMap<String, BluetoothLEDevice>,
+    /// Lookups that failed, and when: retried after `RETRY`, not cached forever.
+    failed: std::collections::HashMap<String, Instant>,
+    /// Set by any device's ConnectionParametersChanged (read on the HID thread).
+    params_changed: Arc<AtomicBool>,
 }
 
 impl LinkWatch {
+    const RETRY: Duration = Duration::from_secs(5);
+
     fn dev(&mut self, id: &str, dirty: &Arc<AtomicBool>) -> Option<BluetoothLEDevice> {
         if let Some(d) = self.devs.get(id) {
-            return d.clone();
+            return Some(d.clone());
+        }
+        if self.failed.get(id).is_some_and(|t| t.elapsed() < Self::RETRY) {
+            return None;
         }
         let d = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id)).ok().and_then(|op| op.join().ok());
-        if let Some(d) = &d {
-            let flag = dirty.clone();
-            let _ = d.ConnectionStatusChanged(&TypedEventHandler::new(move |_, _| {
-                flag.store(true, Ordering::SeqCst);
-                Ok(())
-            }));
+        match &d {
+            Some(d) => {
+                let flag = dirty.clone();
+                let _ = d.ConnectionStatusChanged(&TypedEventHandler::new(move |_, _| {
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(())
+                }));
+                let pflag = self.params_changed.clone();
+                let _ = d.ConnectionParametersChanged(&TypedEventHandler::new(move |_, _| {
+                    pflag.store(true, Ordering::SeqCst);
+                    Ok(())
+                }));
+                self.failed.remove(id);
+                self.devs.insert(id.to_string(), d.clone());
+            }
+            None => {
+                if self.failed.insert(id.to_string(), Instant::now()).is_none() {
+                    hlog(&format!("device lookup failed for {}; retrying every {} s", addr_tail(id), Self::RETRY.as_secs()));
+                }
+            }
         }
-        self.devs.insert(id.to_string(), d.clone());
         d
     }
 
     /// True when the Mac has a live Bluetooth link. Windows keeps a bonded
     /// Mac listed as subscribed after it disconnects or forgets this PC, so
-    /// a subscription alone does not mean it is there. Unknown = trust it.
-    fn live(&mut self, id: &str, dirty: &Arc<AtomicBool>) -> bool {
-        self.dev(id, dirty).map(|d| d.ConnectionStatus().ok() != Some(BluetoothConnectionStatus::Disconnected)).unwrap_or(true)
+    /// a subscription alone does not mean it is there. Without a device
+    /// object, fall back to whether its GATT session is active.
+    fn live(&mut self, id: &str, dirty: &Arc<AtomicBool>, c: &Chars) -> bool {
+        match self.dev(id, dirty) {
+            Some(d) => d.ConnectionStatus().ok() != Some(BluetoothConnectionStatus::Disconnected),
+            None => session_active(&c.keyboard, id),
+        }
     }
+
+    fn forget(&mut self, id: &str) {
+        self.devs.remove(id);
+        self.failed.remove(id);
+    }
+}
+
+/// Last part of a device id (the Mac's Bluetooth address), for logs.
+fn addr_tail(id: &str) -> &str {
+    id.rsplit('-').next().unwrap_or("?")
+}
+
+/// True when `id` has an active GATT session among `c`'s subscribers.
+fn session_active(c: &GattLocalCharacteristic, id: &str) -> bool {
+    c.SubscribedClients().is_ok_and(|v| {
+        v.into_iter().any(|cl| {
+            cl.Session().is_ok_and(|s| {
+                s.DeviceId().and_then(|d| d.Id()).is_ok_and(|i| i.to_string() == id) && s.SessionStatus().ok() == Some(GattSessionStatus::Active)
+            })
+        })
+    })
 }
 
 /// Device ids of every host subscribed to `c`.
@@ -514,9 +606,39 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut last_online: Vec<String> = Vec::new();
     let mut last_snapshot: Vec<(bool, bool)> = vec![(true, true)]; // forces the first report
     let mut last_pair_check = Instant::now();
-    let mut watch = LinkWatch { devs: Default::default() };
+    let params_changed = Arc::new(AtomicBool::new(false));
+    let mut watch = LinkWatch { devs: Default::default(), failed: Default::default(), params_changed: params_changed.clone() };
+    // Experiment of 0.14.4: ask each Mac for ThroughputOptimized parameters
+    // once it has been online for PARAMS_AFTER and hold the request while it
+    // stays online. Result on two Macs (macOS): Windows returns
+    // Success, the Macs change nothing (one stays at peripheral latency 22).
+    // Off since 0.14.5; kept so the question can be asked of other hosts.
+    const HOLD_PREFERRED_PARAMS: bool = false;
+    const PARAMS_AFTER: Duration = Duration::from_secs(2);
+    // Per online Mac: when it came online (after the debounce), the held
+    // request (None = asked, failed), and its last logged link parameters.
+    let mut online_since: std::collections::HashMap<String, Instant> = Default::default();
+    let mut held_params: std::collections::HashMap<String, Option<BluetoothLEPreferredConnectionParametersRequest>> = Default::default();
+    let mut link_params: std::collections::HashMap<String, (u16, u16, u16)> = Default::default();
     let mut warned_unpaired = false;
-    let mut pace = Duration::from_millis(10);
+    // Debounce of each Mac's online state: a change counts once it has held
+    // for DEBOUNCE (a reconnecting Mac flaps for a few seconds).
+    const DEBOUNCE: Duration = Duration::from_millis(1000);
+    let mut flips: std::collections::HashMap<String, Instant> = Default::default();
+    let mut force_report = false;
+    // Re-run the connection-state pass at this instant (debounce, retries).
+    let mut recheck_at: Option<Instant> = None;
+    let mut last_status_check = Instant::now();
+    // Watchdog for the link to the Mac with the pointer: completions slower
+    // than `slow` since `slow_since` (no recovery in between) pause pointer
+    // motion after STALL_PAUSE; a probe report then goes out every
+    // PROBE_EVERY until completions are fast again.
+    const STALL_PAUSE: Duration = Duration::from_secs(3);
+    const PROBE_EVERY: Duration = Duration::from_millis(500);
+    let mut slow_since: Option<Instant> = None;
+    let mut good_streak = 0u32;
+    let mut motion_paused = false;
+    let mut last_probe = Instant::now();
     let (mut dx, mut dy) = (0i32, 0i32);
     let mut last_pointer = (bounds.w / 2.0, bounds.h / 2.0);
     let mut notify_errors = 0u64;
@@ -549,6 +671,21 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // Pointer reports wait while one is in flight, so a key report never
     // queues behind more than one pointer report; keys are never held back.
     const MAX_INFLIGHT: usize = 1;
+    // Watchdog thresholds (see `slow_since`): a pointer report completing
+    // slower than SLOW_FACTOR intervals (at least SLOW_MIN_MS), or still
+    // outstanding after STALLED_NOTIFY, is slow; CLEAR_AFTER fast ones in a
+    // row clear the alarm, RESUME_AFTER fast probes end a pause.
+    // Completion only means "queued", so this cannot see every backlog
+    // (multi-second lag with 8 ms completions).
+    const SLOW_FACTOR: f64 = 4.0;
+    const SLOW_MIN_MS: f64 = 60.0;
+    const STALLED_NOTIFY: Duration = Duration::from_millis(250);
+    const CLEAR_AFTER: u32 = 5;
+    const RESUME_AFTER: u32 = 3;
+    // Longest pointer report rate to a link with peripheral latency > 0:
+    // one report per LATENCY_CAP_MS (30/s).
+    const LATENCY_CAP_MS: f64 = 1000.0 / 30.0;
+    let mut latency_capped = false;
     let (mut st_keys, mut st_key_hook_sum, mut st_key_hook_max, mut st_key_done_sum, mut st_key_done_max, mut st_key_done_n) = (0u64, 0f64, 0f64, 0f64, 0f64, 0u64);
     let mut inflight: std::collections::VecDeque<(windows_future::IAsyncOperation<GattClientNotificationResult>, Instant, bool)> = Default::default();
     // Adaptive pacing: pace = interval × factor; factor rises when
@@ -590,6 +727,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             }
             forgotten.extend(p.hosts.drain(..));
             devs.clear();
+            flips.clear();
             connected = None;
             clients = None;
             let _ = model.on_link_down();
@@ -613,7 +751,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 HostCmd::Forget(id) => {
                     p.hosts.retain(|h| h != id);
                     forgotten.insert(id.clone());
-                    watch.devs.remove(id);
+                    watch.forget(id);
+                    flips.remove(id);
                     unpair_windows(id.clone());
                     devs.remove(id);
                     log(format!("forgot paired Mac {}", names.get(id).cloned().unwrap_or_else(|| id.clone())));
@@ -623,19 +762,29 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                         hid.release_all();
                         let _ = model.on_link_down();
                     }
-                    last_online.clear(); // report the new list
+                    force_report = true; // report the new list
                     dirty.store(true, Ordering::SeqCst);
                 }
             }
         }
         // ---- connection / subscription state
-        if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
+        if recheck_at.is_some_and(|t| Instant::now() >= t) {
+            recheck_at = None;
+            dirty.store(true, Ordering::SeqCst);
+        }
+        // The pointer Mac's link state, at most 10 times a second.
+        let mut target_down = false;
+        if last_status_check.elapsed() >= Duration::from_millis(100) {
+            last_status_check = Instant::now();
+            target_down = connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected)));
+        }
+        if dirty.swap(false, Ordering::SeqCst) || target_down {
             clients = None;
             let subs = subscribed_ids(&pubd.chars.keyboard);
             forgotten.retain(|id| subs.contains(id));
             // Pairing: the first new host that subscribed to everything is added.
             if PAIRING.load(Ordering::SeqCst) {
-                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id, p.pointer_mode) && watch.live(id, &dirty)).cloned() {
+                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id, p.pointer_mode) && watch.live(id, &dirty, &pubd.chars)).cloned() {
                     log(format!("remembering paired Mac {id} ({} paired now)", p.hosts.len() + 1));
                     PAIRING.store(false, Ordering::SeqCst);
                     p.hosts.push(id.clone());
@@ -651,13 +800,45 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 log("a host subscribed but pairing is off; use Pairing › Pair a Mac".into());
                 warned_unpaired = true;
             }
-            // Which paired Macs are connected now (multi-Mac diagnostics).
-            let online: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode) && watch.live(h, &dirty)).cloned().collect();
+            // Which paired Macs are connected now. A change of a Mac's state
+            // counts once it has held for DEBOUNCE, so a Mac that flaps while
+            // it reconnects is handled once (a real disconnect of the pointer
+            // Mac still returns the pointer within about a second).
+            let raw: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode) && watch.live(h, &dirty, &pubd.chars)).cloned().collect();
+            let now = Instant::now();
+            let mut online: Vec<String> = Vec::new();
+            for h in &p.hosts {
+                let was = last_online.contains(h);
+                let is = raw.contains(h);
+                let settled = if is == was {
+                    flips.remove(h);
+                    true
+                } else {
+                    let since = *flips.entry(h.clone()).or_insert(now);
+                    if now.duration_since(since) >= DEBOUNCE {
+                        flips.remove(h);
+                        true
+                    } else {
+                        let due = since + DEBOUNCE;
+                        recheck_at = Some(recheck_at.map_or(due, |t| t.min(due)));
+                        false
+                    }
+                };
+                if (settled && is) || (!settled && was) {
+                    online.push(h.clone());
+                }
+            }
+            flips.retain(|h, _| p.hosts.contains(h));
             devs.retain(|id, _| online.contains(id));
+            online_since.retain(|id, _| online.contains(id));
+            held_params.retain(|id, _| online.contains(id)); // dropping a request withdraws it
+            link_params.retain(|id, _| online.contains(id));
             for id in &online {
                 if devs.contains_key(id) {
                     continue;
                 }
+                online_since.insert(id.clone(), Instant::now());
+                params_changed.store(true, Ordering::SeqCst); // log its parameters
                 // Newly connected: fetch the device once (name, link parameters).
                 let dev = watch.dev(id, &dirty);
                 let n = dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
@@ -667,22 +848,13 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 if PAIRING.load(Ordering::SeqCst) {
                     log(format!("paired Mac {id} reconnected while pairing; still waiting for a new Mac"));
                 }
-                let mut params_request = String::new();
-                let mut iv = None;
-                if let Some(d) = &dev {
-                    params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
-                        // Request once and let it go, as up to 0.5.0. 0.5.1 held the
-                        // request and re-sent it every 5 s while the Mac kept
-                        // peripheral latency 22: the Mac stopped moving the pointer.
-                        Ok(r) => format!("{:?}", r.Status().map(|s| s.0)),
-                        Err(x) => format!("unsupported ({x})"),
-                    };
-                    iv = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
-                }
-                log(format!("Mac connected: {:?} interval={:?} ms; preferred-params request: {}", names.get(id), iv, params_request));
+                // The preferred-parameters request (if HOLD_PREFERRED_PARAMS)
+                // waits until the Mac has been online for PARAMS_AFTER.
+                let iv = dev.as_ref().and_then(|d| d.GetConnectionParameters().ok()).and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
+                log(format!("Mac connected: {:?} ({}) interval={:?} ms", names.get(id), addr_tail(id), iv));
                 devs.insert(id.clone(), (dev, iv));
             }
-            let changed = online != last_online;
+            let changed = online != last_online || std::mem::take(&mut force_report);
             if changed {
                 let list: Vec<String> = online.iter().map(|i| names.get(i).cloned().unwrap_or_default()).collect();
                 log(format!("paired Macs connected: {}/{} {:?}; advertising {:?}", online.len(), p.hosts.len(), list, pubd._hid.AdvertisementStatus().ok()));
@@ -731,8 +903,43 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             }
         }
 
+        // ---- link parameters of every online Mac (not only the pointer one)
+        if HOLD_PREFERRED_PARAMS {
+            for (id, since) in &online_since {
+                if held_params.contains_key(id) || since.elapsed() < PARAMS_AFTER {
+                    continue;
+                }
+                let Some((Some(d), _)) = devs.get(id) else { continue };
+                let r = BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x));
+                match &r {
+                    Ok(q) => log(format!("preferred params ThroughputOptimized requested for {} (held while online): status {:?}", addr_tail(id), q.Status().map(|s| s.0))),
+                    Err(x) => log(format!("preferred params request for {} failed: {x}", addr_tail(id))),
+                }
+                held_params.insert(id.clone(), r.ok());
+                params_changed.store(true, Ordering::SeqCst);
+            }
+        }
+        if params_changed.swap(false, Ordering::SeqCst) {
+            for (id, (dev, _)) in &devs {
+                let Some(c) = dev.as_ref().and_then(|d| d.GetConnectionParameters().ok()) else { continue };
+                let v = (c.ConnectionInterval().unwrap_or(0), c.ConnectionLatency().unwrap_or(0), c.LinkTimeout().unwrap_or(0));
+                if v.0 != 0 && link_params.get(id) != Some(&v) {
+                    log(format!("link params {}: interval {:.2} ms, peripheral latency {}, supervision timeout {} ms", addr_tail(id), v.0 as f64 * 1.25, v.1, v.2 as u32 * 10));
+                    link_params.insert(id.clone(), v);
+                    if connected.as_ref().is_some_and(|(c, _)| c == id) {
+                        last_param_poll = Instant::now() - Duration::from_secs(1); // pointer Mac: re-read now
+                    }
+                }
+            }
+        }
         // ---- input from the router
-        let wait = next_tick.saturating_duration_since(Instant::now()).clamp(Duration::from_micros(500), Duration::from_millis(5));
+        // Nothing to send and nothing in flight: sleep longer (a message still
+        // wakes the loop at once, so keys and motion get no extra latency).
+        let wait = if dx == 0 && dy == 0 && inflight.is_empty() {
+            Duration::from_millis(10)
+        } else {
+            next_tick.saturating_duration_since(Instant::now()).clamp(Duration::from_micros(500), Duration::from_millis(5))
+        };
         let msg = match out_rx.recv_timeout(wait) {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
@@ -741,7 +948,15 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // retire finished notifications
         while let Some((op, sent_at, is_key)) = inflight.front() {
             match op.Status() {
-                Ok(windows_future::AsyncStatus::Started) => break,
+                Ok(windows_future::AsyncStatus::Started) => {
+                    // A pointer report outstanding this long: the link is not
+                    // taking data (counts as a slow completion).
+                    if !*is_key && sent_at.elapsed() >= STALLED_NOTIFY {
+                        good_streak = 0;
+                        slow_since.get_or_insert_with(Instant::now);
+                    }
+                    break;
+                }
                 Ok(windows_future::AsyncStatus::Completed) => {
                     let lat = sent_at.elapsed().as_secs_f64() * 1000.0;
                     if *is_key {
@@ -769,6 +984,24 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     } else if lat < iv {
                         pace_factor = (pace_factor * 0.98).max(1.0);
                     }
+                    // Watchdog (pointer reports only; conservative thresholds:
+                    // a healthy link completes in about one interval).
+                    if !*is_key {
+                        let slow = (SLOW_FACTOR * iv).max(SLOW_MIN_MS);
+                        if lat > slow {
+                            good_streak = 0;
+                            slow_since.get_or_insert_with(Instant::now);
+                        } else {
+                            good_streak += 1;
+                            if good_streak >= if motion_paused { RESUME_AFTER } else { CLEAR_AFTER } {
+                                slow_since = None;
+                                if std::mem::take(&mut motion_paused) {
+                                    let who = connected.as_ref().map(|(i, _)| addr_tail(i).to_string()).unwrap_or_default();
+                                    log(format!("link to {who} drains again; resuming pointer reports"));
+                                }
+                            }
+                        }
+                    }
                     if op.GetResults().and_then(|r| r.Status()).map(|s| s != GattCommunicationStatus::Success).unwrap_or(true) {
                         notify_errors += 1;
                     }
@@ -790,7 +1023,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 Some((exits, id)) if last_online.contains(&id) => {
                     if connected.as_ref().map(|c| &c.0) != Some(&id) {
                         let (dev, iv) = devs.get(&id).cloned().unwrap_or((None, None));
-                        log(format!("pointer -> {}", names.get(&id).cloned().unwrap_or_default()));
+                        log(format!("pointer -> {} ({}); keyboard subscriptions {}", names.get(&id).cloned().unwrap_or_default(), id.rsplit('-').next().unwrap_or("?"), describe_clients(&pubd.chars.keyboard)));
                         if let Some((old, _)) = &connected {
                             pointers.insert(old.clone(), last_pointer);
                         }
@@ -801,6 +1034,12 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                         (dx, dy) = (0, 0);
                         cur_interval_ms = iv;
                         last_latency = None;
+                        last_param_poll = Instant::now() - Duration::from_secs(1); // read this link's parameters now
+                        pace_factor = 1.0;
+                        slow_since = None;
+                        good_streak = 0;
+                        motion_paused = false;
+                        latency_capped = false;
                         last_snapshot.clear(); // report the new active Mac
                         dirty.store(true, Ordering::SeqCst);
                     }
@@ -836,7 +1075,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         if clients.is_none() {
             clients = lookup_clients(&pubd.chars, &host_id, p.pointer_mode);
             if clients.is_none() {
-                dirty.store(true, Ordering::SeqCst);
+                // Re-check the subscriptions soon, not on every pass.
+                let due = Instant::now() + Duration::from_millis(100);
+                recheck_at = Some(recheck_at.map_or(due, |t| t.min(due)));
                 continue;
             }
         }
@@ -857,17 +1098,42 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 }
             }
         }
-        let _ = pace_factor;
         let live = f64::from_bits(INTERVAL_BITS.load(Ordering::Relaxed));
         let want = if live > 0.0 { live } else { p.report_interval_ms };
-        let mut pace_ms = want.max(MIN_REPORT_INTERVAL_MS).max(cur_interval_ms.unwrap_or(15.0));
+        // Back off while completions are slow (pace_factor 1.0–3.0).
+        let mut pace_ms = want.max(MIN_REPORT_INTERVAL_MS).max(cur_interval_ms.unwrap_or(15.0)) * pace_factor;
+        // A link with peripheral latency > 0 (macOS sets 22 on some Macs)
+        // drains slower than its interval says and the backlog builds below
+        // this app, where completion times do not show it: send fewer
+        // pointer reports to it.
+        let capped = last_latency.is_some_and(|l| l > 0);
+        if capped != latency_capped {
+            latency_capped = capped;
+            if capped {
+                log(format!(
+                    "link to {} has peripheral latency {}; pointer reports capped at {:.0}/s",
+                    addr_tail(&host_id), last_latency.unwrap_or(0), 1000.0 / LATENCY_CAP_MS
+                ));
+            } else {
+                log(format!("link to {} has peripheral latency 0; pointer report cap lifted", addr_tail(&host_id)));
+            }
+        }
+        if capped {
+            pace_ms = pace_ms.max(LATENCY_CAP_MS);
+        }
         // Avoid a backlog: half rate for 1.5 s after a long idle, while the
         // link (and the Mac) wake up; reports are absolute, so fewer of them
         // only cost smoothness, never position.
         if Instant::now() < warmup_until {
             pace_ms *= 2.0;
         }
-        pace = Duration::from_secs_f64(pace_ms / 1000.0);
+        let pace = Duration::from_secs_f64(pace_ms / 1000.0);
+        // Pause pointer motion to a link that stayed slow for STALL_PAUSE;
+        // a probe (the latest position) still goes out every PROBE_EVERY.
+        if !motion_paused && slow_since.is_some_and(|t| t.elapsed() >= STALL_PAUSE) {
+            motion_paused = true;
+            log(format!("link to {} is not draining (slow notify completions for {} s); pausing pointer reports", addr_tail(&host_id), STALL_PAUSE.as_secs()));
+        }
         let now_ms = t0.elapsed().as_millis() as u64;
         if matches!(msg, Some(Msg::MouseMove { .. })) {
             st_moves_in += 1;
@@ -904,7 +1170,11 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // Fixed period while moving (no faster than one report per `pace`);
         // after an idle pause the first report goes out at once.
         let now_t = Instant::now();
-        if (dx != 0 || dy != 0) && now_t >= next_tick && inflight.iter().filter(|e| !e.2).count() < MAX_INFLIGHT {
+        let motion_ok = !motion_paused || last_probe.elapsed() >= PROBE_EVERY;
+        if (dx != 0 || dy != 0) && motion_ok && now_t >= next_tick && inflight.iter().filter(|e| !e.2).count() < MAX_INFLIGHT {
+            if motion_paused {
+                last_probe = now_t;
+            }
             next_tick = if now_t.duration_since(next_tick) < pace { next_tick + pace } else { now_t + pace };
             todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
             dx = 0;
@@ -959,8 +1229,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             let secs = stat_t.elapsed().as_secs_f64();
             if st_moves_in > 0 {
                 log(format!(
-                    "rate: hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms, inflight max {}, notify completion avg {:.1} ms max {:.1} ms, completion gaps >25ms {:.0}%, notify errors {}",
-                    st_moves_in as f64 / secs, st_motion as f64 / secs, st_reports as f64 / secs, pace.as_secs_f64() * 1000.0, st_inflight_max,
+                    "rate: {} latency {:?}, hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms (factor {:.2}{}), inflight max {}, notify completion avg {:.1} ms max {:.1} ms, completion gaps >25ms {:.0}%, notify errors {}",
+                    addr_tail(&host_id), last_latency,
+                    st_moves_in as f64 / secs, st_motion as f64 / secs, st_reports as f64 / secs, pace.as_secs_f64() * 1000.0,
+                    pace_factor, if motion_paused { ", paused" } else { "" }, st_inflight_max,
                     if st_lat_n > 0 { st_lat_sum / st_lat_n as f64 } else { 0.0 }, st_lat_max,
                     if st_done_n > 0 { st_done_gaps as f64 * 100.0 / st_done_n as f64 } else { 0.0 }, notify_errors
                 ));

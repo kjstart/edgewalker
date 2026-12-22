@@ -103,6 +103,10 @@ pub struct Settings {
     /// from `mac_width`, `mac_height`, `pointer_scale`, `invert_wheel`,
     /// `modifier_preset` (the values before 0.13).
     pub host_settings: std::collections::BTreeMap<String, HostSettings>,
+    /// Edges between two Macs that the person switched off (device ids).
+    /// An entry goes away once the two no longer touch, so placing them
+    /// side by side again joins them again.
+    pub seam_cuts: Vec<[String; 2]>,
 }
 
 impl Settings {
@@ -166,7 +170,29 @@ impl Settings {
                 l.screens.push(Screen { id: Some(id.clone()), rect, online: false });
             }
         }
+        l.cut = self.seam_cuts.iter().map(|[a, b]| (a.clone(), b.clone())).collect();
         l
+    }
+
+    /// Switch the edge between Macs `a` and `b` off (`on` = false) or on.
+    pub fn set_seam(&mut self, a: &str, b: &str, on: bool) {
+        self.seam_cuts.retain(|[x, y]| !((x == a && y == b) || (x == b && y == a)));
+        if !on && a != b {
+            self.seam_cuts.push([a.to_string(), b.to_string()]);
+        }
+    }
+
+    /// Drop switched-off edges whose Macs no longer touch (moved apart,
+    /// resized or forgotten).
+    pub fn prune_seams(&mut self, pc_w: f64, pc_h: f64) {
+        if self.seam_cuts.is_empty() {
+            return;
+        }
+        let l = self.layout(pc_w, pc_h);
+        self.seam_cuts.retain(|[a, b]| match (l.index_of(a), l.index_of(b)) {
+            (Some(i), Some(j)) => l.touching(i, j),
+            _ => false,
+        });
     }
 
     /// Convert 0.12.0 places (PC physical pixels, Macs sized display /
@@ -217,6 +243,7 @@ impl Settings {
         self.host_names.clear();
         self.host_layout.clear();
         self.host_settings.clear();
+        self.seam_cuts.clear();
     }
 
     pub fn forget_host(&mut self, id: &str) {
@@ -227,6 +254,7 @@ impl Settings {
         self.host_names.remove(id);
         self.host_layout.remove(id);
         self.host_settings.remove(id);
+        self.seam_cuts.retain(|[a, b]| a != id && b != id);
     }
 }
 
@@ -250,6 +278,7 @@ impl Default for Settings {
             host_layout: Default::default(),
             layout_units: 0,
             host_settings: Default::default(),
+            seam_cuts: Vec::new(),
         }
     }
 }
@@ -376,6 +405,35 @@ mod tests {
         assert_eq!(l2.screens[l2.index_of("b").unwrap()].rect.w, 2000.0); // b drawn at its own size
         s.forget_host("a");
         assert!(!s.host_layout.contains_key("a"));
+    }
+
+    #[test]
+    fn switched_off_seams_come_back_when_moved_together_again() {
+        let mut s = Settings::default();
+        s.add_host("a".into());
+        s.add_host("b".into());
+        s.host_layout.insert("a".into(), [1920.0, -400.0]);
+        s.host_layout.insert("b".into(), [1920.0, 582.0]); // a is 982 high
+        s.set_seam("b", "a", false);
+        s.prune_seams(1920.0, 1080.0);
+        assert_eq!(s.seam_cuts.len(), 1, "still touching: stays off");
+        let l = s.layout(1920.0, 1080.0);
+        assert!(l.is_cut(l.index_of("a").unwrap(), l.index_of("b").unwrap()));
+        // moved apart: the switch is dropped
+        s.host_layout.insert("b".into(), [1920.0, 1200.0]);
+        s.prune_seams(1920.0, 1080.0);
+        assert!(s.seam_cuts.is_empty());
+        // back together: joined again
+        s.host_layout.insert("b".into(), [1920.0, 582.0]);
+        let l = s.layout(1920.0, 1080.0);
+        assert!(!l.is_cut(l.index_of("a").unwrap(), l.index_of("b").unwrap()));
+        // switching on, and forgetting, remove the entry
+        s.set_seam("a", "b", false);
+        s.set_seam("a", "b", true);
+        assert!(s.seam_cuts.is_empty());
+        s.set_seam("a", "b", false);
+        s.forget_host("a");
+        assert!(s.seam_cuts.is_empty());
     }
 
     #[test]
