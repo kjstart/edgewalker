@@ -1,0 +1,251 @@
+//! The app window: a WebView2 page (`ui/index.html`) in a Windows 11 style
+//! frame (Mica backdrop, dark title bar in dark mode). Created on demand on
+//! the main thread and destroyed on close, so it costs nothing while hidden.
+//!
+//! Page -> Rust: JSON messages `{cmd, key?, value?}` handled by
+//! `app::on_ui_command`. Rust -> page: `{state}` (whenever app state changes)
+//! and `{page}` (to show a page).
+
+use std::cell::RefCell;
+use std::sync::mpsc;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler};
+use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const PAGE: &str = include_str!("../ui/index.html");
+
+struct Ui {
+    hwnd: HWND,
+    controller: ICoreWebView2Controller,
+    webview: ICoreWebView2,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    static PENDING_PAGE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub fn is_open() -> bool {
+    UI.with(|u| u.borrow().is_some())
+}
+
+/// Show the window (creating it if needed), optionally on `page`.
+pub fn open(page: Option<&str>) -> Result<(), String> {
+    if let Some(h) = UI.with(|u| u.borrow().as_ref().map(|u| u.hwnd)) {
+        unsafe {
+            let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
+            let _ = SetForegroundWindow(h);
+        }
+        if let Some(p) = page {
+            post(&serde_json::json!({ "page": p }));
+        }
+        return Ok(());
+    }
+    PENDING_PAGE.with(|p| *p.borrow_mut() = page.map(String::from));
+    create().map_err(|e| format!("could not open the window (is the Microsoft Edge WebView2 Runtime installed?): {e}"))
+}
+
+/// Push the current app state to the page, if the window is open.
+pub fn push_state() {
+    if is_open() {
+        if let Some(s) = crate::app::ui_state() {
+            post(&serde_json::json!({ "state": s }));
+        }
+    }
+}
+
+fn post(v: &serde_json::Value) {
+    UI.with(|u| {
+        if let Some(u) = u.borrow().as_ref() {
+            let s = HSTRING::from(v.to_string());
+            unsafe {
+                let _ = u.webview.PostWebMessageAsJson(&s);
+            }
+        }
+    });
+}
+
+fn dark_mode() -> bool {
+    use windows::Win32::System::Registry::*;
+    let mut v: u32 = 1;
+    let mut n = 4u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut n),
+        )
+    };
+    r.is_ok() && v == 0
+}
+
+fn apply_frame_style(h: HWND) {
+    unsafe {
+        let dark: windows::core::BOOL = dark_mode().into();
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
+        let backdrop = DWMSBT_MAINWINDOW; // Mica
+        let _ = DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as *const _, 4);
+        let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        let _ = DwmExtendFrameIntoClientArea(h, &m);
+    }
+}
+
+fn create() -> windows::core::Result<()> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let class = w!("EdgewalkerWindow");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: LoadIconW(Some(HINSTANCE(hinst.0)), PCWSTR(1 as *const u16)).unwrap_or_default(),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0),
+            ..Default::default()
+        };
+        RegisterClassW(&wc); // fails harmlessly when already registered
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Edgewalker"), style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(hinst.into()), None)?;
+        // 820 x 600 at 100 %, scaled for the monitor.
+        let dpi = GetDpiForWindow(h).max(96) as i32;
+        let (w, hgt) = (820 * dpi / 96, 600 * dpi / 96);
+        let mut wa = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let x = wa.left + ((wa.right - wa.left) - w) / 2;
+        let y = wa.top + ((wa.bottom - wa.top) - hgt) / 2;
+        let _ = SetWindowPos(h, None, x, y, w, hgt, SWP_NOZORDER);
+        apply_frame_style(h);
+
+        let data_dir = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_default().join("Edgewalker").join("WebView2");
+        let data_dir = HSTRING::from(data_dir.as_os_str());
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &data_dir, None, &handler).map_err(webview2_com::Error::WindowsError)),
+            Box::new(move |err, env| {
+                err?;
+                let _ = tx.send(env.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                Ok(())
+            }),
+        )
+        .map_err(|e| windows::core::Error::new(E_FAIL, format!("{e:?}")))?;
+        let env = rx.recv().map_err(|_| windows::core::Error::from(E_FAIL))??;
+
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| env.CreateCoreWebView2Controller(h, &handler).map_err(webview2_com::Error::WindowsError)),
+            Box::new(move |err, c| {
+                err?;
+                let _ = tx.send(c.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                Ok(())
+            }),
+        )
+        .map_err(|e| windows::core::Error::new(E_FAIL, format!("{e:?}")))?;
+        let controller = rx.recv().map_err(|_| windows::core::Error::from(E_FAIL))??;
+
+        // Transparent page background so the Mica backdrop shows through.
+        if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
+            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 });
+        }
+        let webview = controller.CoreWebView2()?;
+        let settings = webview.Settings()?;
+        let _ = settings.SetAreDefaultContextMenusEnabled(false);
+        let _ = settings.SetAreDevToolsEnabled(cfg!(debug_assertions));
+        let _ = settings.SetIsStatusBarEnabled(false);
+        let _ = settings.SetIsZoomControlEnabled(false);
+        let mut token = 0i64;
+        webview.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(|_wv, args| {
+                if let Some(args) = args {
+                    let mut p = PWSTR::null();
+                    if args.WebMessageAsJson(&mut p).is_ok() {
+                        let s = CoTaskMemPWSTR::from(p).to_string();
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            on_message(v);
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        UI.with(|u| *u.borrow_mut() = Some(Ui { hwnd: h, controller: controller.clone(), webview: webview.clone() }));
+        resize(h);
+        controller.SetIsVisible(true)?;
+        webview.NavigateToString(&HSTRING::from(PAGE))?;
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = SetForegroundWindow(h);
+    }
+    Ok(())
+}
+
+fn on_message(v: serde_json::Value) {
+    let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+    if cmd == "ready" {
+        push_state();
+        if let Some(p) = PENDING_PAGE.with(|p| p.borrow_mut().take()) {
+            post(&serde_json::json!({ "page": p }));
+        }
+        return;
+    }
+    crate::app::on_ui_command(cmd, v.get("key").and_then(|k| k.as_str()), v.get("value"));
+}
+
+fn resize(h: HWND) {
+    UI.with(|u| {
+        if let Some(u) = u.borrow().as_ref() {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetClientRect(h, &mut r);
+                let _ = u.controller.SetBounds(r);
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            resize(h);
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
+            let mmi = lp.0 as *mut MINMAXINFO;
+            if !mmi.is_null() {
+                unsafe {
+                    (*mmi).ptMinTrackSize = POINT { x: 640 * dpi / 96, y: 460 * dpi / 96 };
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            apply_frame_style(h);
+            unsafe { DefWindowProcW(h, msg, wp, lp) }
+        }
+        WM_CLOSE => {
+            // Free the browser processes; the window is recreated on demand.
+            if let Some(u) = UI.with(|u| u.borrow_mut().take()) {
+                unsafe {
+                    let _ = u.controller.Close();
+                }
+            }
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}

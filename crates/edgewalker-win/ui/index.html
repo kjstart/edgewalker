@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edgewalker</title>
+<style>
+  :root {
+    --indigo: #3730a3;
+    --indigo-soft: #4f46e5;
+    --pointer: #facc15;
+    --text: #1b1a24;
+    --text-2: #5d5b6e;
+    --surface: rgba(255, 255, 255, 0.72);
+    --surface-2: rgba(255, 255, 255, 0.5);
+    --stroke: rgba(27, 26, 36, 0.09);
+    --screen: #ffffff;
+    --ok: #0f7b3f;
+    --warn: #9a5b00;
+    --focus: #4f46e5;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --indigo-soft: #8b85ff;
+      --text: #f3f2f8;
+      --text-2: #b4b2c6;
+      --surface: rgba(44, 43, 56, 0.62);
+      --surface-2: rgba(60, 58, 76, 0.45);
+      --stroke: rgba(255, 255, 255, 0.08);
+      --screen: #2b2a3a;
+      --ok: #5fd38d;
+      --warn: #f2b45a;
+      --focus: #a5a0ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: transparent; }
+  body {
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    display: grid;
+    grid-template-columns: 208px 1fr;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+
+  /* navigation */
+  nav { padding: 14px 8px; display: flex; flex-direction: column; gap: 2px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 6px 12px 18px; }
+  .brand svg { width: 22px; height: 22px; flex: none; }
+  .brand span { font: 600 14px "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+  nav button {
+    all: unset; position: relative; display: flex; align-items: center; gap: 12px;
+    padding: 9px 12px; border-radius: 6px; color: var(--text); cursor: default;
+  }
+  nav button:hover { background: var(--surface-2); }
+  nav button[aria-current="page"] { background: var(--surface); }
+  nav button[aria-current="page"]::before {
+    content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 16px;
+    margin-top: -8px; border-radius: 2px; background: var(--indigo-soft);
+  }
+  nav svg { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.6; }
+  nav .spacer { flex: 1; }
+
+  /* pages */
+  main { overflow-y: auto; padding: 22px 28px 28px 8px; }
+  section[hidden] { display: none; }
+  h1 { font: 600 28px/1.2 "Segoe UI Variable Display", "Segoe UI", sans-serif; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .lede { color: var(--text-2); margin: 0 0 20px; max-width: 60ch; }
+  h2 { font: 600 14px "Segoe UI Variable Text", "Segoe UI", sans-serif; margin: 26px 0 8px; }
+
+  .panel { background: var(--surface); border: 1px solid var(--stroke); border-radius: 8px; }
+  .row {
+    display: flex; align-items: center; gap: 16px; padding: 13px 16px;
+    border-top: 1px solid var(--stroke);
+  }
+  .row:first-child { border-top: 0; }
+  .row .label { flex: 1; min-width: 0; }
+  .row .label small { display: block; color: var(--text-2); font-size: 12px; }
+
+  /* the layout stage: the one bold element */
+  .stage {
+    position: relative; height: 250px; border-radius: 8px; overflow: hidden;
+    background:
+      radial-gradient(120% 90% at 50% 0%, rgba(79, 70, 229, 0.18), transparent 60%),
+      var(--surface);
+    border: 1px solid var(--stroke);
+  }
+  .screen {
+    position: absolute; width: 150px; height: 94px; border-radius: 9px;
+    background: var(--screen); border: 6px solid var(--indigo);
+    box-shadow: 0 10px 24px rgba(55, 48, 163, 0.22);
+    display: grid; place-items: end center; padding-bottom: 6px;
+    transition: left .45s cubic-bezier(.2,.8,.2,1), top .45s cubic-bezier(.2,.8,.2,1);
+  }
+  .screen::after { /* stand */
+    content: ""; position: absolute; bottom: -18px; left: 50%; width: 36px; height: 8px;
+    margin-left: -18px; border-radius: 0 0 6px 6px; background: var(--indigo); opacity: .85;
+  }
+  .screen b { font-weight: 600; font-size: 12px; color: var(--text-2); }
+  .slot {
+    all: unset; position: absolute; width: 150px; height: 94px; border-radius: 9px;
+    border: 2px dashed var(--stroke); display: grid; place-items: center;
+    color: var(--text-2); font-size: 12px; opacity: 0; transition: opacity .2s;
+  }
+  .stage:hover .slot, .slot:focus-visible { opacity: 1; }
+  .slot:hover { border-color: var(--indigo-soft); color: var(--indigo-soft); }
+  .cursor {
+    position: absolute; width: 30px; height: 30px; pointer-events: none;
+    transition: left .45s cubic-bezier(.2,.8,.2,1), top .45s cubic-bezier(.2,.8,.2,1);
+    filter: drop-shadow(0 2px 3px rgba(0,0,0,.25));
+  }
+  .stage-caption {
+    position: absolute; left: 16px; bottom: 12px; right: 16px;
+    display: flex; justify-content: space-between; align-items: center; color: var(--text-2); font-size: 12px;
+  }
+
+  .status-line { display: flex; align-items: baseline; gap: 12px; margin: 18px 0 4px; }
+  .status-line strong { font: 600 20px "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); }
+  kbd {
+    font: 12px "Segoe UI", sans-serif; padding: 2px 6px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--stroke); border-bottom-width: 2px;
+  }
+
+  /* controls */
+  .btn {
+    all: unset; padding: 6px 14px; border-radius: 5px; border: 1px solid var(--stroke);
+    background: var(--surface); color: var(--text); text-align: center; cursor: default;
+  }
+  .btn:hover { background: var(--surface-2); }
+  .btn.primary { background: var(--indigo-soft); color: #fff; border-color: transparent; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.danger { color: #c42b1c; }
+  @media (prefers-color-scheme: dark) { .btn.danger { color: #ff99a4; } }
+  .btn:disabled { opacity: .45; }
+  .toggle { all: unset; width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--text-2); position: relative; flex: none; }
+  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-2); transition: left .15s, background .15s; }
+  .toggle[aria-checked="true"] { background: var(--indigo-soft); border-color: transparent; }
+  .toggle[aria-checked="true"]::after { left: 23px; background: #fff; }
+  input[type="range"] { width: 200px; accent-color: var(--indigo-soft); }
+  input[type="number"] {
+    width: 74px; padding: 5px 8px; border-radius: 5px; border: 1px solid var(--stroke);
+    border-bottom: 1px solid var(--text-2); background: var(--surface-2); color: var(--text); font: inherit;
+  }
+  .unit { color: var(--text-2); font-size: 12px; width: 24px; }
+  .note { color: var(--text-2); font-size: 12px; margin: 8px 2px 0; }
+
+  ol.steps { margin: 0; padding: 4px 16px 8px 40px; }
+  ol.steps li { padding: 8px 0; }
+  ol.steps li::marker { color: var(--indigo-soft); font-weight: 600; }
+  .pairing-live { display: flex; align-items: center; gap: 10px; padding: 14px 16px; }
+  .pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--indigo-soft); animation: pulse 1.6s ease-out infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(79,70,229,.5); } 100% { box-shadow: 0 0 0 12px rgba(79,70,229,0); } }
+
+  .about { display: flex; gap: 20px; align-items: center; }
+  .about svg { width: 72px; height: 72px; flex: none; }
+  a { color: var(--indigo-soft); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  dialog {
+    border: 1px solid var(--stroke); border-radius: 8px; padding: 22px 24px 18px; max-width: 420px;
+    background: var(--screen); color: var(--text); box-shadow: 0 24px 60px rgba(0,0,0,.28);
+  }
+  dialog::backdrop { background: rgba(0,0,0,.25); }
+  dialog h3 { margin: 0 0 8px; font: 600 18px "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+  dialog p { margin: 0 0 18px; color: var(--text-2); }
+  dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<nav aria-label="Pages">
+  <div class="brand">
+    <svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="11" fill="#3730a3"/><rect x="7" y="13" width="15" height="22" rx="3" fill="none" stroke="#fff" stroke-width="3"/><rect x="26" y="13" width="15" height="22" rx="3" fill="none" stroke="#fff" stroke-width="3"/><path d="M19 20l11 4.5-4.8 1.6 3.6 3.6-2 2-3.6-3.6-1.6 4.8z" fill="#facc15" stroke="#3730a3" stroke-width="1.4" stroke-linejoin="round"/></svg>
+    <span>Edgewalker</span>
+  </div>
+  <button data-page="home" aria-current="page"><svg viewBox="0 0 16 16"><rect x="1.5" y="3" width="6" height="5" rx="1"/><rect x="8.5" y="3" width="6" height="5" rx="1"/><path d="M3 11.5h10"/></svg>Home</button>
+  <button data-page="pointer"><svg viewBox="0 0 16 16"><path d="M3 2l9 4-4 1.5L6.5 12z"/></svg>Pointer</button>
+  <button data-page="keyboard"><svg viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 7h.01M6.5 7h.01M9 7h.01M11.5 7h.01M5 9.5h6"/></svg>Keyboard</button>
+  <button data-page="pairing"><svg viewBox="0 0 16 16"><path d="M5 4l6 4-3 2.5V3l3 2.5-6 4"/></svg>Pairing</button>
+  <div class="spacer"></div>
+  <button data-page="about"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 5h.01"/></svg>About</button>
+</nav>
+
+<main>
+  <!-- Home -->
+  <section id="home">
+    <h1>Home</h1>
+    <p class="lede">Push the pointer past the shared edge to control the Mac, and back to return. Click a dashed outline to move the Mac.</p>
+    <div class="stage" id="stage">
+      <button class="slot" data-edge="Left" style="left:calc(50% - 75px - 190px);top:70px">Left</button>
+      <button class="slot" data-edge="Right" style="left:calc(50% - 75px + 190px);top:70px">Right</button>
+      <button class="slot" data-edge="Top" style="left:calc(50% - 75px);top:-56px">Above</button>
+      <button class="slot" data-edge="Bottom" style="left:calc(50% - 75px);top:196px">Below</button>
+      <div class="screen" id="pc"><b id="pcName">This PC</b></div>
+      <div class="screen" id="mac"><b>Mac</b></div>
+      <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 6.2-6.4 2.2-2.2 6.4z" fill="#facc15" stroke="#3730a3" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <div class="stage-caption"><span id="edgeText"></span><span class="chip"><span class="dot" id="linkDot"></span><span id="linkText"></span></span></div>
+    </div>
+
+    <div class="status-line"><strong id="targetText">Controlling this PC</strong></div>
+    <p class="lede" id="hotkeyLine"></p>
+
+    <div class="panel">
+      <div class="row">
+        <div class="label">Share keyboard and mouse<small>When off, the pointer stays on this PC.</small></div>
+        <button class="toggle" role="switch" id="enabled" aria-label="Share keyboard and mouse"></button>
+      </div>
+      <div class="row">
+        <div class="label">Switch now<small>Same as the switch hotkey.</small></div>
+        <button class="btn" id="switchNow">Switch</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pointer -->
+  <section id="pointer" hidden>
+    <h1>Pointer</h1>
+    <p class="lede">The Mac follows this PC's pointer as an absolute position, so macOS tracking speed does not apply here.</p>
+    <div class="panel">
+      <div class="row">
+        <div class="label">Speed on the Mac<small>Mac points moved per pixel on this PC.</small></div>
+        <input type="range" id="scaleRange" min="0.1" max="1.5" step="0.01" aria-label="Speed on the Mac">
+        <input type="number" id="scale" min="0.05" max="5" step="0.01" aria-label="Speed value">
+        <span class="unit">×</span>
+      </div>
+      <div class="row">
+        <div class="label">Update interval<small>Time between pointer updates. 16 ms is smoothest on most Macs; raise it if the pointer lags behind.</small></div>
+        <input type="range" id="intervalRange" min="15" max="30" step="0.5" aria-label="Update interval">
+        <input type="number" id="interval" min="15" max="50" step="0.5" aria-label="Interval value">
+        <span class="unit">ms</span>
+      </div>
+      <div class="row">
+        <div class="label">Reverse scrolling<small>Applies after Edgewalker restarts.</small></div>
+        <button class="toggle" role="switch" id="invertWheel" aria-label="Reverse scrolling"></button>
+      </div>
+    </div>
+    <h2>Mac display</h2>
+    <div class="panel">
+      <div class="row">
+        <div class="label">Size in points<small>On the Mac: System Settings › Displays, the “looks like” size. Applies after Edgewalker restarts.</small></div>
+        <input type="number" id="macW" min="640" max="8000" step="1" aria-label="Mac width">
+        <span class="unit">×</span>
+        <input type="number" id="macH" min="480" max="5000" step="1" aria-label="Mac height">
+      </div>
+    </div>
+  </section>
+
+  <!-- Keyboard -->
+  <section id="keyboard" hidden>
+    <h1>Keyboard</h1>
+    <p class="lede">Keys are sent by position, so the Mac's own keyboard layout decides the characters.</p>
+    <div class="panel">
+      <div class="row">
+        <div class="label">Alt acts as Command, Win as Option<small>Matches where the keys sit on a Mac keyboard.</small></div>
+        <button class="toggle" role="switch" id="swap" aria-label="Alt acts as Command"></button>
+      </div>
+      <div class="row">
+        <div class="label">Switch between computers</div>
+        <span id="kSwitch"></span>
+      </div>
+      <div class="row">
+        <div class="label">Return to this PC and pause sharing<small>Works even when Bluetooth hangs.</small></div>
+        <span id="kPanic"></span>
+      </div>
+    </div>
+    <p class="note">Hotkeys are set in the settings file. <a href="#" id="openSettings">Open settings file</a></p>
+  </section>
+
+  <!-- Pairing -->
+  <section id="pairing" hidden>
+    <h1>Pairing</h1>
+    <p class="lede" id="pairLede"></p>
+    <div class="panel" id="pairedPanel">
+      <div class="row">
+        <div class="label"><span id="pairedName">No Mac paired</span><small id="pairedSub"></small></div>
+        <button class="btn" id="pairBtn">Pair a Mac</button>
+        <button class="btn danger" id="forgetBtn">Forget</button>
+      </div>
+    </div>
+    <div id="guide" hidden>
+      <h2>On the Mac</h2>
+      <div class="panel">
+        <div class="pairing-live"><span class="pulse"></span><span>Waiting for the Mac to connect…</span>
+          <span style="flex:1"></span><button class="btn" id="cancelPair">Stop pairing</button></div>
+        <ol class="steps">
+          <li>Open System Settings › Bluetooth.</li>
+          <li>Under Nearby Devices, find <strong id="pcName2">this PC</strong> with a Bluetooth icon and a Connect button, and click Connect.</li>
+          <li>Skip the entry with a monitor icon (it pairs this PC as an audio device), and entries that already show Disconnect.</li>
+          <li>If Keyboard Setup Assistant opens, close it.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="note">A keyboard shared through Edgewalker should not also be paired to the Mac on another channel: it lags on this PC.</p>
+  </section>
+
+  <!-- About -->
+  <section id="about" hidden>
+    <div class="about">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="11" fill="#3730a3"/><rect x="7" y="13" width="15" height="22" rx="3" fill="none" stroke="#fff" stroke-width="3"/><rect x="26" y="13" width="15" height="22" rx="3" fill="none" stroke="#fff" stroke-width="3"/><path d="M19 20l11 4.5-4.8 1.6 3.6 3.6-2 2-3.6-3.6-1.6 4.8z" fill="#facc15" stroke="#3730a3" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      <div>
+        <h1>Edgewalker</h1>
+        <p class="lede" style="margin:0">Version <span id="ver"></span></p>
+      </div>
+    </div>
+    <p class="lede" style="margin-top:20px">Share this PC's keyboard and mouse with a Mac over Bluetooth. Nothing to install on the Mac, no network needed.</p>
+    <div class="panel">
+      <div class="row"><div class="label">© 2026 Alvin Liu<small>Released under the MIT License.</small></div><a href="#" id="site">alvinliu.com</a></div>
+      <div class="row"><div class="label">Log file<small id="logPath"></small></div><button class="btn" id="openLog">Open</button></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="confirm">
+  <h3 id="cTitle"></h3>
+  <p id="cBody"></p>
+  <div class="actions"><button class="btn" value="no" id="cNo">Cancel</button><button class="btn primary" id="cYes"></button></div>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const send = (cmd, extra = {}) => window.chrome?.webview?.postMessage({ cmd, ...extra });
+let S = null;
+
+// pages
+function show(page) {
+  document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== page);
+  document.querySelectorAll("nav button[data-page]").forEach(b => {
+    if (b.dataset.page === page) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
+}
+document.querySelectorAll("nav button[data-page]").forEach(b => b.onclick = () => show(b.dataset.page));
+
+// confirm dialog
+function confirmBox(title, body, yes) {
+  return new Promise(res => {
+    $("cTitle").textContent = title; $("cBody").textContent = body; $("cYes").textContent = yes;
+    const d = $("confirm");
+    $("cYes").onclick = () => { d.close(); res(true); };
+    $("cNo").onclick = () => { d.close(); res(false); };
+    d.oncancel = () => res(false);
+    d.showModal();
+  });
+}
+
+// stage geometry
+const POS = { Left: [-190, 0], Right: [190, 0], Top: [0, -126], Bottom: [0, 126] };
+function layout() {
+  if (!S) return;
+  const st = $("stage"), w = st.clientWidth, cx = w / 2 - 75, cy = 70;
+  const [dx, dy] = POS[S.edge] || POS.Right;
+  // keep both screens inside the stage when stacked vertically
+  const shift = S.edge === "Top" ? 56 : S.edge === "Bottom" ? -56 : 0;
+  $("pc").style.left = cx + "px"; $("pc").style.top = (cy + shift) + "px";
+  $("mac").style.left = (cx + dx) + "px"; $("mac").style.top = (cy + dy + shift) + "px";
+  const on = S.target === "remote" ? $("mac") : $("pc");
+  $("cursor").style.left = (parseFloat(on.style.left) + 82) + "px";
+  $("cursor").style.top = (parseFloat(on.style.top) + 26) + "px";
+  document.querySelectorAll(".slot").forEach(s => s.hidden = s.dataset.edge === S.edge);
+}
+window.addEventListener("resize", layout);
+document.querySelectorAll(".slot").forEach(s => s.onclick = () => send("set", { key: "edge", value: s.dataset.edge }));
+
+const EDGE_TEXT = { Left: "Mac is to the left", Right: "Mac is to the right", Top: "Mac is above", Bottom: "Mac is below" };
+const kbd = combo => combo.split("+").map(k => `<kbd>${k.trim().replace(/[<>&]/g, "")}</kbd>`).join(" + ");
+
+function render(s) {
+  S = s;
+  $("pcName").textContent = s.computerName; $("pcName2").textContent = s.computerName;
+  $("edgeText").textContent = EDGE_TEXT[s.edge] || "";
+  const link = s.pairing ? ["warn", "Pairing…"] : !s.paired ? ["warn", "No Mac paired"]
+    : s.connected ? ["ok", "Mac connected"] : ["", "Waiting for the Mac"];
+  $("linkDot").className = "dot " + link[0]; $("linkText").textContent = link[1];
+  $("targetText").textContent = !s.enabled ? "Sharing is paused"
+    : s.target === "remote" ? "Controlling the Mac" : "Controlling this PC";
+  $("hotkeyLine").innerHTML = `Switch with ${kbd(s.switchHotkey)}. Emergency return: ${kbd(s.panicHotkey)}.`;
+  $("enabled").setAttribute("aria-checked", s.enabled);
+  $("switchNow").disabled = !s.connected || !s.enabled;
+
+  if (document.activeElement !== $("scale")) $("scale").value = s.pointerScale;
+  $("scaleRange").value = s.pointerScale;
+  if (document.activeElement !== $("interval")) $("interval").value = s.intervalMs;
+  $("intervalRange").value = s.intervalMs;
+  $("invertWheel").setAttribute("aria-checked", s.invertWheel);
+  if (document.activeElement !== $("macW")) $("macW").value = s.macWidth;
+  if (document.activeElement !== $("macH")) $("macH").value = s.macHeight;
+
+  $("swap").setAttribute("aria-checked", s.swapAltWin);
+  $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey);
+
+  $("pairLede").textContent = s.paired
+    ? "This PC sends its keyboard and mouse only to the paired Mac."
+    : "Pair a Mac once; after that it connects by itself whenever Edgewalker runs.";
+  $("pairedName").textContent = s.paired ? (s.macName || "Mac") : "No Mac paired";
+  $("pairedSub").textContent = s.paired ? (s.connected ? "Connected" : "Not connected right now") : "";
+  $("pairBtn").textContent = s.paired ? "Pair a different Mac" : "Pair a Mac";
+  $("pairBtn").disabled = s.pairing;
+  $("forgetBtn").hidden = !s.paired;
+  $("guide").hidden = !s.pairing;
+
+  $("ver").textContent = s.version; $("logPath").textContent = s.logPath;
+  layout();
+}
+
+// controls
+$("enabled").onclick = () => send("set", { key: "enabled", value: !(S && S.enabled) });
+$("switchNow").onclick = () => send("switch");
+$("swap").onclick = () => send("set", { key: "swapAltWin", value: !(S && S.swapAltWin) });
+$("invertWheel").onclick = () => send("set", { key: "invertWheel", value: !(S && S.invertWheel) });
+function numberSetting(input, range, key, min, max) {
+  const commit = v => { v = Number(v); if (Number.isFinite(v) && v >= min && v <= max) send("set", { key, value: v }); };
+  if (range) range.oninput = () => { input.value = range.value; commit(range.value); };
+  input.onchange = () => commit(input.value);
+}
+numberSetting($("scale"), $("scaleRange"), "pointerScale", 0.05, 5);
+numberSetting($("interval"), $("intervalRange"), "intervalMs", 15, 50);
+numberSetting($("macW"), null, "macWidth", 640, 8000);
+numberSetting($("macH"), null, "macHeight", 480, 5000);
+$("pairBtn").onclick = async () => {
+  if (S.paired && !await confirmBox("Pair a different Mac?",
+      "The current Mac is forgotten first. On that Mac, also remove this PC in System Settings › Bluetooth, or it may connect again.",
+      "Forget and pair")) return;
+  send("pair");
+};
+$("forgetBtn").onclick = async () => {
+  if (await confirmBox("Forget this Mac?",
+      "This PC stops sending it keyboard and mouse input now. On the Mac, also remove this PC in System Settings › Bluetooth.",
+      "Forget")) send("forget");
+};
+$("cancelPair").onclick = () => send("stopPairing");
+$("openSettings").onclick = e => { e.preventDefault(); send("openSettings"); };
+$("site").onclick = e => { e.preventDefault(); send("openSite"); };
+$("openLog").onclick = () => send("openLog");
+
+window.chrome?.webview?.addEventListener("message", e => {
+  const m = e.data;
+  if (m.state) render(m.state);
+  if (m.page) show(m.page);
+});
+send("ready");
+</script>
+</body>
+</html>

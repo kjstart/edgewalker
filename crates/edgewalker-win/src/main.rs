@@ -15,6 +15,8 @@ mod link;
 mod logfile;
 #[cfg(windows)]
 mod selftest;
+#[cfg(windows)]
+mod ui;
 
 #[cfg(windows)]
 fn main() {

@@ -55,6 +55,7 @@ const INTERVALS: [f64; 5] = [15.5, 16.0, 16.5, 17.0, 18.0];
 const ID_FORGET: usize = 131;
 const ID_PAIR: usize = 132;
 const ID_LOG: usize = 133;
+const ID_OPEN: usize = 134;
 const ID_ABOUT: usize = 198;
 const ID_QUIT: usize = 199;
 
@@ -459,6 +460,7 @@ fn update_tray() {
         set_tip(&mut nid, &format!("Edgewalker — {s}"));
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
+    crate::ui::push_state();
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -466,9 +468,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn show_menu() {
-    let Some((status, enabled, edge, swap, paired, scale, interval)) = with_app(|a| {
-        (status_text(a), a.router.enabled(), a.settings.remote_edge, a.settings.modifier_preset == ModifierPreset::SwapAltWin, a.settings.hid_host.is_some(), a.settings.pointer_scale, a.settings.hid_report_interval_ms)
-    }) else {
+    let Some((status, enabled, paired)) = with_app(|a| (status_text(a), a.router.enabled(), a.settings.hid_host.is_some())) else {
         return;
     };
     unsafe {
@@ -481,46 +481,17 @@ fn show_menu() {
         add(0, &format!("Edgewalker {}", edgewalker_core::APP_VERSION), MF_STRING | MF_GRAYED);
         add(0, &status, MF_STRING | MF_GRAYED);
         add(0, "", MF_SEPARATOR);
-        add(ID_ENABLE, "Enable remote control", MF_STRING | chk(enabled));
-        add(ID_SWITCH, "Switch target now", MF_STRING);
-        add(0, "", MF_SEPARATOR);
-        add(ID_EDGE_LEFT, "Mac is to the LEFT", MF_STRING | chk(edge == Edge::Left));
-        add(ID_EDGE_RIGHT, "Mac is to the RIGHT", MF_STRING | chk(edge == Edge::Right));
-        add(ID_EDGE_TOP, "Mac is ABOVE", MF_STRING | chk(edge == Edge::Top));
-        add(ID_EDGE_BOTTOM, "Mac is BELOW", MF_STRING | chk(edge == Edge::Bottom));
-        add(ID_SWAP, "Alt → Command, Win → Option (PC keyboard layout)", MF_STRING | chk(swap));
-        add(0, "", MF_SEPARATOR);
-        // Presets in submenus; any other value: "Custom…" opens the settings
-        // file, and a saved change is applied within a second (no restart).
-        let submenu = |title: &str, items: Vec<(usize, String, bool)>| {
-            let Ok(sm) = CreatePopupMenu() else { return };
-            for (id, text, on) in items {
-                let t = wide(&text);
-                let _ = AppendMenuW(sm, MF_STRING | chk(on), id, PCWSTR(t.as_ptr()));
-            }
-            let _ = AppendMenuW(sm, MF_SEPARATOR, 0, None);
-            let t = wide("Custom value… (settings file, applied on save)");
-            let _ = AppendMenuW(sm, MF_STRING, ID_SETTINGS, PCWSTR(t.as_ptr()));
-            let t = wide(title);
-            let _ = AppendMenuW(m, MF_STRING | MF_POPUP, sm.0 as usize, PCWSTR(t.as_ptr()));
-        };
-        submenu(
-            &format!("Mac pointer speed: × {scale}"),
-            SPEEDS.iter().enumerate().map(|(i, v)| (ID_SPEED + i, format!("× {v}"), (scale - v).abs() < 1e-6)).collect(),
-        );
-        submenu(
-            &format!("Mac pointer update interval: {interval} ms"),
-            INTERVALS.iter().enumerate().map(|(i, v)| (ID_INTERVAL + i, format!("{v} ms"), (interval - v).abs() < 1e-6)).collect(),
-        );
+        add(ID_OPEN, "Open Edgewalker", MF_STRING);
+        add(ID_ENABLE, "Share keyboard and mouse", MF_STRING | chk(enabled));
+        add(ID_SWITCH, "Switch now", MF_STRING);
         add(0, "", MF_SEPARATOR);
         let pairing = crate::hogp::PAIRING.load(Ordering::SeqCst);
-        add(ID_PAIR, if pairing { "Pairing… (connect from the Mac)" } else if paired { "Pair a different Mac…" } else { "Pair a Mac…" }, MF_STRING | if pairing { MF_GRAYED } else { MF_ENABLED });
-        add(ID_FORGET, "Forget paired Mac", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
+        add(ID_PAIR, if pairing { "Pairing…" } else if paired { "Pair a different Mac…" } else { "Pair a Mac…" }, MF_STRING);
+        add(ID_FORGET, "Forget paired Mac…", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
+        add(ID_ABOUT, "About", MF_STRING);
         add(0, "", MF_SEPARATOR);
-        add(ID_SETTINGS, "Open settings file…", MF_STRING);
-        add(ID_LOG, "Open log file", MF_STRING);
-        add(ID_ABOUT, "About Edgewalker…", MF_STRING);
         add(ID_QUIT, "Quit", MF_STRING);
+        let _ = SetMenuDefaultItem(m, ID_OPEN as u32, 0);
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd());
@@ -545,6 +516,9 @@ fn start_pairing() {
     crate::hogp::PAIRING.store(true, Ordering::SeqCst);
     log("pairing: waiting for a Mac to connect");
     update_tray();
+    if open_ui_ok(Some("pairing")) {
+        return;
+    }
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "this PC".into());
     let text = wide(&format!(
         "Pair your Mac with this PC\n\n\
@@ -576,6 +550,145 @@ fn notify(title: &str, body: &str) {
         nid.dwInfoFlags = NIIF_INFO;
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
+}
+
+fn open_ui(page: Option<&str>) {
+    let _ = open_ui_ok(page);
+}
+
+/// Open the app window; false (and logged) if WebView2 is unavailable, so
+/// callers can fall back to plain dialogs.
+fn open_ui_ok(page: Option<&str>) -> bool {
+    match crate::ui::open(page) {
+        Ok(()) => {
+            crate::ui::push_state();
+            true
+        }
+        Err(e) => {
+            log(e);
+            false
+        }
+    }
+}
+
+/// Snapshot for the app window.
+pub fn ui_state() -> Option<serde_json::Value> {
+    with_app(|a| {
+        let s = &a.settings;
+        serde_json::json!({
+            "version": edgewalker_core::APP_VERSION,
+            "computerName": std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into()),
+            "target": if a.router.target() == Target::Remote { "remote" } else { "local" },
+            "enabled": a.router.enabled(),
+            "connected": a.link_info.is_some(),
+            "macName": a.link_info.as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()),
+            "paired": s.hid_host.is_some(),
+            "pairing": crate::hogp::PAIRING.load(Ordering::SeqCst),
+            "edge": format!("{:?}", s.remote_edge),
+            "swapAltWin": s.modifier_preset == ModifierPreset::SwapAltWin,
+            "pointerScale": s.pointer_scale,
+            "intervalMs": s.hid_report_interval_ms,
+            "macWidth": s.mac_width,
+            "macHeight": s.mac_height,
+            "invertWheel": s.invert_wheel,
+            "switchHotkey": s.switch_hotkey,
+            "panicHotkey": s.panic_hotkey,
+            "logPath": crate::logfile::path().display().to_string(),
+        })
+    })
+}
+
+/// Commands from the app window.
+pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Value>) {
+    let num = value.and_then(|v| v.as_f64());
+    let flag = value.and_then(|v| v.as_bool());
+    match (cmd, key) {
+        ("set", Some("edge")) => {
+            let e = match value.and_then(|v| v.as_str()) {
+                Some("Left") => Edge::Left,
+                Some("Top") => Edge::Top,
+                Some("Bottom") => Edge::Bottom,
+                Some("Right") => Edge::Right,
+                _ => return,
+            };
+            with_app(|a| a.settings.remote_edge = e);
+            rebuild_router();
+        }
+        ("set", Some("enabled")) => {
+            if let Some(on) = flag {
+                route(Input::SetEnabled(on), false);
+            }
+        }
+        ("set", Some("swapAltWin")) => {
+            let Some(on) = flag else { return };
+            with_app(|a| a.settings.modifier_preset = if on { ModifierPreset::SwapAltWin } else { ModifierPreset::Identity });
+            rebuild_router();
+        }
+        ("set", Some("invertWheel")) => {
+            let Some(on) = flag else { return };
+            with_app(|a| {
+                a.settings.invert_wheel = on;
+                save_settings(a);
+            });
+        }
+        ("set", Some("pointerScale")) => {
+            let Some(v) = num.filter(|v| (0.05..=5.0).contains(v)) else { return };
+            crate::hogp::set_pointer_scale(v);
+            with_app(|a| {
+                a.settings.pointer_scale = v;
+                save_settings(a);
+            });
+        }
+        ("set", Some("intervalMs")) => {
+            let Some(v) = num.filter(|v| (crate::hogp::MIN_REPORT_INTERVAL_MS..=50.0).contains(v)) else { return };
+            crate::hogp::set_report_interval(v);
+            with_app(|a| {
+                a.settings.hid_report_interval_ms = v;
+                save_settings(a);
+            });
+        }
+        ("set", Some("macWidth")) | ("set", Some("macHeight")) => {
+            let Some(v) = num.filter(|v| (480.0..=8000.0).contains(v)) else { return };
+            with_app(|a| {
+                if key == Some("macWidth") {
+                    a.settings.mac_width = v as u32;
+                } else {
+                    a.settings.mac_height = v as u32;
+                }
+                save_settings(a);
+            });
+        }
+        ("switch", _) => {
+            route(Input::Toggle, false);
+        }
+        ("pair", _) => {
+            if with_app(|a| a.settings.hid_host.is_some()).unwrap_or(false) {
+                forget_mac();
+            }
+            start_pairing();
+        }
+        ("forget", _) => {
+            forget_mac();
+        }
+        ("stopPairing", _) => {
+            crate::hogp::PAIRING.store(false, Ordering::SeqCst);
+            log("pairing stopped");
+        }
+        ("openSettings", _) => {
+            on_command(ID_SETTINGS);
+        }
+        ("openLog", _) => {
+            on_command(ID_LOG);
+        }
+        ("openSite", _) => {
+            let url = wide(WEBSITE);
+            unsafe {
+                ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL);
+            }
+        }
+        _ => {}
+    }
+    update_tray();
 }
 
 const WEBSITE: &str = "https://www.alvinliu.com";
@@ -669,6 +782,14 @@ fn on_command(id: usize) {
             }
             log("settings file opened: pointer_scale and hid_report_interval_ms apply when saved; other fields after a restart");
         }
+        ID_OPEN => open_ui(None),
+        ID_FORGET if open_ui_ok(Some("pairing")) => {}
+        ID_PAIR if open_ui_ok(Some("pairing")) => {
+            if !crate::hogp::PAIRING.load(Ordering::SeqCst) && !with_app(|a| a.settings.hid_host.is_some()).unwrap_or(false) {
+                start_pairing();
+            }
+        }
+        ID_ABOUT if open_ui_ok(Some("about")) => {}
         ID_FORGET => {
             let q = wide("Forget the paired Mac?\n\nThis PC stops sending it keyboard and mouse input now. Also remove this PC on the Mac: System Settings › Bluetooth › (i) › Forget This Device.");
             let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(q.as_ptr()), w!("Edgewalker"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
@@ -801,8 +922,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_APP_TRAY => {
             let ev = (lparam.0 & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
+            if ev == WM_RBUTTONUP {
                 show_menu();
+            } else if ev == WM_LBUTTONUP {
+                open_ui(None);
             }
             LRESULT(0)
         }
@@ -956,6 +1079,8 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
         }
     }
     unsafe {
+        // The app window (WebView2) needs a single-threaded COM apartment.
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(Some(ctrl_handler), true);
     }
