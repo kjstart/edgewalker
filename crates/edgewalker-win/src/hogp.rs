@@ -398,6 +398,16 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut stat_t = Instant::now();
     let (mut st_moves_in, mut st_reports, mut st_motion) = (0u64, 0u64, 0u64);
     let mut st_inflight_max = 0usize;
+    let mut last_latency: Option<u16> = None;
+    // The preferred-parameters request only lasts while this object is
+    // alive: keep it for the whole connection (it was dropped at once
+    // before 0.5.1, which may be why the Mac stayed at 15 ms).
+    let mut params_req: Option<BluetoothLEPreferredConnectionParametersRequest> = None;
+    let mut last_params_req = Instant::now();
+    // After a long idle the link may be slower than its parameters say for a
+    // moment: send at half rate until this instant.
+    let mut warmup_until = Instant::now();
+    let mut last_move_at = Instant::now();
     let mut last_param_poll = Instant::now();
     let mut cur_interval_ms: Option<f64> = None;
     let mut warned_others = false;
@@ -475,7 +485,12 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     let mut params_request = String::new();
                     if let Some(d) = &dev {
                         params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
-                            Ok(r) => format!("{:?}", r.Status().map(|s| s.0)),
+                            Ok(r) => {
+                                let st = format!("{:?}", r.Status().map(|s| s.0));
+                                params_req = Some(r);
+                                last_params_req = Instant::now();
+                                st
+                            }
                             Err(x) => format!("unsupported ({x})"),
                         };
                         info.conn_interval_ms = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
@@ -491,6 +506,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 }
                 (Some(_), None) => {
                     connected = None;
+                    if let Some(r) = params_req.take() {
+                        let _ = r.Close();
+                    }
                     let _ = model.on_link_down();
                     let _ = model.set_accepting(false);
                     hid.release_all();
@@ -572,9 +590,24 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 let iv = d.GetConnectionParameters().ok().map(|c| (c.ConnectionInterval().unwrap_or(0), c.ConnectionLatency().unwrap_or(0)));
                 if let Some((raw, lat)) = iv {
                     let ms = raw as f64 * 1.25;
-                    if raw != 0 && cur_interval_ms != Some(ms) {
+                    if raw != 0 && (cur_interval_ms != Some(ms) || last_latency != Some(lat)) {
                         log(format!("connection interval -> {ms:.2} ms (peripheral latency {lat})"));
                         cur_interval_ms = Some(ms);
+                        last_latency = Some(lat);
+                    }
+                    // Keep the rate: if the Mac relaxed the link, ask again (at most every 5 s).
+                    if raw != 0 && (ms > 15.0 || lat > 0) && last_params_req.elapsed() >= Duration::from_secs(5) {
+                        last_params_req = Instant::now();
+                        if let Some(old) = params_req.take() {
+                            let _ = old.Close();
+                        }
+                        match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
+                            Ok(r) => {
+                                log(format!("link relaxed ({ms:.2} ms, latency {lat}): re-requested ThroughputOptimized -> {:?}", r.Status().map(|s| s.0)));
+                                params_req = Some(r);
+                            }
+                            Err(e) => log(format!("re-request of connection parameters failed: {e}")),
+                        }
                     }
                 }
             }
@@ -582,10 +615,29 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         let _ = pace_factor;
         let live = f64::from_bits(INTERVAL_BITS.load(Ordering::Relaxed));
         let want = if live > 0.0 { live } else { p.report_interval_ms };
-        pace = Duration::from_secs_f64(want.max(MIN_REPORT_INTERVAL_MS).max(cur_interval_ms.unwrap_or(15.0)) / 1000.0);
+        let mut pace_ms = want.max(MIN_REPORT_INTERVAL_MS).max(cur_interval_ms.unwrap_or(15.0));
+        // Avoid a backlog: half rate for 1.5 s after a long idle, while the
+        // link (and the Mac) wake up; reports are absolute, so fewer of them
+        // only cost smoothness, never position.
+        if Instant::now() < warmup_until {
+            pace_ms *= 2.0;
+        }
+        pace = Duration::from_secs_f64(pace_ms / 1000.0);
         let now_ms = t0.elapsed().as_millis() as u64;
         if matches!(msg, Some(Msg::MouseMove { .. })) {
             st_moves_in += 1;
+            // Diagnostics for "lag after a long idle": mark when pointer
+            // traffic resumes, with the link parameters at that moment.
+            let idle = last_move_at.elapsed();
+            if idle >= Duration::from_secs(30) {
+                warmup_until = Instant::now() + Duration::from_millis(1500);
+                last_param_poll = Instant::now() - Duration::from_secs(1); // re-read link parameters now
+                log(format!(
+                    "pointer resumes after {:.0} s idle; interval {:?} ms, peripheral latency {:?}",
+                    idle.as_secs_f64(), cur_interval_ms, last_latency
+                ));
+            }
+            last_move_at = Instant::now();
         }
         st_inflight_max = st_inflight_max.max(inflight.len());
         let mut todo: Vec<Msg> = Vec::new();
