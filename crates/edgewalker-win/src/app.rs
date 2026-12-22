@@ -52,6 +52,7 @@ const SPEEDS: [f64; 10] = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 1.0]
 const ID_INTERVAL: usize = 160;
 const INTERVALS: [f64; 5] = [15.5, 16.0, 16.5, 17.0, 18.0];
 const ID_FORGET: usize = 131;
+const ID_ABOUT: usize = 198;
 const ID_QUIT: usize = 199;
 
 static HWND_MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -474,6 +475,7 @@ fn show_menu() {
             let _ = AppendMenuW(m, flags, id, PCWSTR(t.as_ptr()));
         };
         let chk = |b: bool| if b { MF_CHECKED } else { MF_UNCHECKED };
+        add(0, &format!("Edgewalker {}", edgewalker_core::APP_VERSION), MF_STRING | MF_GRAYED);
         add(0, &status, MF_STRING | MF_GRAYED);
         add(0, "", MF_SEPARATOR);
         add(ID_ENABLE, "Enable remote control", MF_STRING | chk(enabled));
@@ -510,12 +512,29 @@ fn show_menu() {
         add(0, "", MF_SEPARATOR);
         add(ID_SETTINGS, "Open settings file (hotkeys)…", MF_STRING);
         add(ID_FORGET, "Forget paired Mac", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
+        add(ID_ABOUT, "About Edgewalker…", MF_STRING);
         add(ID_QUIT, "Quit", MF_STRING);
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd());
         let _ = TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd(), None);
         let _ = DestroyMenu(m);
+    }
+}
+
+const WEBSITE: &str = "https://www.alvinliu.com";
+
+fn show_about() {
+    let text = wide(&format!(
+        "Edgewalker {}\n\nShare this PC's keyboard and mouse with a Mac over Bluetooth.\n\n© 2026 Alvin Liu. All rights reserved.\n{WEBSITE}\n\nOpen the website?",
+        edgewalker_core::APP_VERSION
+    ));
+    let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(text.as_ptr()), w!("About Edgewalker"), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) };
+    if r == IDYES {
+        let url = wide(WEBSITE);
+        unsafe {
+            ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL);
+        }
     }
 }
 
@@ -603,6 +622,7 @@ fn on_command(id: usize) {
             log("paired Mac forgotten; also Forget This Device on the Mac, then run `edgewalker hid --pair`");
             update_tray();
         }
+        ID_ABOUT => show_about(),
         ID_QUIT => unsafe { PostQuitMessage(0) },
         x if (ID_INTERVAL..ID_INTERVAL + INTERVALS.len()).contains(&x) => {
             let v = INTERVALS[x - ID_INTERVAL];
