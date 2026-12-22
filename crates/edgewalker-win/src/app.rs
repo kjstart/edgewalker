@@ -434,7 +434,14 @@ fn add_tray() {
         let mut nid = tray_data();
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_APP_TRAY;
-        nid.hIcon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        // App icon (resource 1) at the tray's small-icon size; system default if missing.
+        let cx = GetSystemMetrics(SM_CXSMICON);
+        let cy = GetSystemMetrics(SM_CYSMICON);
+        nid.hIcon = GetModuleHandleW(None)
+            .ok()
+            .and_then(|h| LoadImageW(Some(HINSTANCE(h.0)), PCWSTR(1 as *const u16), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR).ok())
+            .map(|h| HICON(h.0))
+            .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
         set_tip(&mut nid, "Edgewalker");
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
     }
