@@ -548,18 +548,14 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 todo.push(other);
             }
         }
-        // Even cadence: one motion report per connection interval, on a
-        // fixed clock rather than on hook arrivals (which beat against the
-        // radio's connection events and leave some events empty).
-        let now = Instant::now();
-        let tick_due = now >= next_tick;
-        if tick_due {
-            next_tick += pace;
-            if next_tick < now {
-                next_tick = now + pace;
-            }
-        }
+        // Cadence locked to the radio: a notification completes when its
+        // connection event has carried it (measured 4-8 ms), so sending the
+        // freshest motion right after the previous one completed puts exactly
+        // one report in every connection event. A floor of 0.8 x interval
+        // keeps it from outrunning the link if completions ever come early.
+        let tick_due = Instant::now() >= next_tick;
         if (dx != 0 || dy != 0) && tick_due && inflight.len() < MAX_INFLIGHT {
+            next_tick = Instant::now() + pace.mul_f64(0.8);
             todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
             dx = 0;
             dy = 0;

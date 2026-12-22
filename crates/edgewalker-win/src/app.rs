@@ -49,7 +49,7 @@ const ID_SWAP: usize = 120;
 const ID_SETTINGS: usize = 130;
 /// Mac pointer speed presets (standard HID mode): ID_SPEED + index.
 const ID_SPEED: usize = 140;
-const SPEEDS: [f64; 10] = [0.2, 0.25, 0.3, 0.325, 0.35, 0.375, 0.4, 0.5, 0.7, 1.0];
+const SPEEDS: [f64; 10] = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 1.0];
 const ID_FORGET: usize = 131;
 const ID_QUIT: usize = 199;
 
