@@ -73,7 +73,7 @@ impl Default for Settings {
             mac_width: 1512,
             mac_height: 982,
             pointer_mode: crate::hid::PointerMode::AbsoluteOnly,
-            hid_report_interval_ms: 17.0,
+            hid_report_interval_ms: 16.0,
             hid_host: None,
         }
     }

@@ -26,7 +26,7 @@ fn main() {
         "selftest" => selftest::run(&args[1..]),
         _ => {
             eprintln!(
-                "Edgewalker controller {}\n\nusage:\n  edgewalker run [--paused] [--address AABBCCDDEEFF]   share keyboard/mouse with the Mac\n  edgewalker bench [--count N] [--rate HZ] [--pad BYTES]  link benchmark (synthetic data)\n  edgewalker-probe                                              Bluetooth adapter capability probe",
+                "Edgewalker {}\n\nusage:\n  edgewalker hid [--pair] [--pointer-mode absolute_only|absolute|relative]\n                                   act as a Bluetooth keyboard + mouse for the Mac\n  edgewalker hid-publish-test    publish the HID service for 8 s, no input\n  edgewalker selftest [--loops N] moves the real cursor; hands off the PC\n  edgewalker-probe                       Bluetooth adapter capability probe\n\n(run / bench: removed receiver-app approach, unmaintained)",
                 edgewalker_core::APP_VERSION
             );
             Ok(())
