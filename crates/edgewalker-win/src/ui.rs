@@ -30,6 +30,7 @@ struct Ui {
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static PENDING_PAGE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PENDING_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub fn is_open() -> bool {
@@ -59,6 +60,13 @@ pub fn push_state() {
             post(&serde_json::json!({ "state": s }));
         }
     }
+}
+
+/// Ask the user to name a newly paired Mac.
+pub fn ask_name(id: &str) {
+    // Also kept for a page that is still loading (sent again on "ready").
+    PENDING_NAME.with(|p| *p.borrow_mut() = Some(id.to_string()));
+    post(&serde_json::json!({ "askName": id }));
 }
 
 /// Show an error line on the page (e.g. a rejected shortcut).
@@ -210,7 +218,13 @@ fn on_message(v: serde_json::Value) {
         if let Some(p) = PENDING_PAGE.with(|p| p.borrow_mut().take()) {
             post(&serde_json::json!({ "page": p }));
         }
+        if let Some(id) = PENDING_NAME.with(|p| p.borrow_mut().take()) {
+            post(&serde_json::json!({ "askName": id }));
+        }
         return;
+    }
+    if cmd == "renameHost" {
+        PENDING_NAME.with(|p| *p.borrow_mut() = None);
     }
     crate::app::on_ui_command(cmd, v.get("key").and_then(|k| k.as_str()), v.get("value"));
 }

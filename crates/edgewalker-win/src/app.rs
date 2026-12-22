@@ -56,6 +56,7 @@ const ID_FORGET: usize = 131;
 const ID_PAIR: usize = 132;
 const ID_LOG: usize = 133;
 const ID_OPEN: usize = 134;
+const ID_NEXT: usize = 135;
 const ID_ABOUT: usize = 198;
 const ID_QUIT: usize = 199;
 
@@ -71,6 +72,8 @@ struct WinApp {
     link_out: Sender<Msg>,
     remote_accepting: bool,
     link_info: Option<LinkInfo>,
+    /// Paired Macs as the HID thread last reported them.
+    hosts: Vec<crate::link::HostState>,
     last_status: String,
     t0: Instant,
     cursor_hidden: bool,
@@ -478,7 +481,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn show_menu() {
-    let Some((status, enabled, paired)) = with_app(|a| (status_text(a), a.router.enabled(), a.settings.hid_host.is_some())) else {
+    let Some((status, enabled, paired)) = with_app(|a| (status_text(a), a.router.enabled(), !a.settings.hosts().is_empty())) else {
         return;
     };
     unsafe {
@@ -496,8 +499,9 @@ fn show_menu() {
         add(ID_SWITCH, "Switch now", MF_STRING);
         add(0, "", MF_SEPARATOR);
         let pairing = crate::hogp::PAIRING.load(Ordering::SeqCst);
-        add(ID_PAIR, if pairing { "Pairing…" } else if paired { "Pair a different Mac…" } else { "Pair a Mac…" }, MF_STRING);
-        add(ID_FORGET, "Forget paired Mac…", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
+        add(ID_PAIR, if pairing { "Pairing…" } else if paired { "Pair another Mac…" } else { "Pair a Mac…" }, MF_STRING);
+        add(ID_NEXT, "Next Mac", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
+        add(ID_FORGET, "Forget paired Macs…", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
         add(ID_ABOUT, "About", MF_STRING);
         add(0, "", MF_SEPARATOR);
         add(ID_QUIT, "Quit", MF_STRING);
@@ -514,11 +518,15 @@ fn forget_mac() {
     crate::hogp::PAIRING.store(false, Ordering::SeqCst);
     crate::hogp::FORGET.store(true, Ordering::SeqCst);
     with_app(|a| {
-        a.settings.hid_host = None;
+        a.settings.forget_hosts();
         save_settings(a);
     });
-    log("paired Mac forgotten");
+    log("paired Macs forgotten");
     update_tray();
+}
+
+fn start_pairing_cmd() {
+    start_pairing();
 }
 
 /// Open the pairing window and explain what to do on the Mac.
@@ -627,7 +635,18 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "enabled": a.router.enabled(),
             "connected": a.link_info.is_some(),
             "macName": a.link_info.as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()),
-            "paired": s.hid_host.is_some(),
+            "paired": !s.hosts().is_empty(),
+            "macs": s.hosts().iter().map(|id| {
+                let h = a.hosts.iter().find(|h| h.id == *id);
+                serde_json::json!({
+                    "id": id,
+                    "name": s.host_names.get(id).cloned().or_else(|| h.map(|h| h.bt_name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| "Mac".into()),
+                    "btName": h.map(|h| h.bt_name.clone()).unwrap_or_default(),
+                    "online": h.is_some_and(|h| h.online),
+                    "active": h.is_some_and(|h| h.active),
+                })
+            }).collect::<Vec<_>>(),
+            "pairedCount": s.hosts().len(),
             "pairing": crate::hogp::PAIRING.load(Ordering::SeqCst),
             "edge": format!("{:?}", s.remote_edge),
             "swapAltWin": s.modifier_preset == ModifierPreset::SwapAltWin,
@@ -744,11 +763,27 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
         ("switch", _) => {
             route(Input::Toggle, false);
         }
-        ("pair", _) => {
-            if with_app(|a| a.settings.hid_host.is_some()).unwrap_or(false) {
-                forget_mac();
-            }
-            start_pairing();
+        ("pair", _) => start_pairing_cmd(),
+        ("nextHost", _) => crate::hogp::host_cmd(crate::hogp::HostCmd::Next),
+        ("activateHost", Some(id)) => crate::hogp::host_cmd(crate::hogp::HostCmd::Activate(id.to_string())),
+        ("forgetHost", Some(id)) => {
+            crate::hogp::host_cmd(crate::hogp::HostCmd::Forget(id.to_string()));
+            with_app(|a| {
+                a.settings.forget_host(id);
+                a.hosts.retain(|h| h.id != id);
+                save_settings(a);
+            });
+        }
+        ("renameHost", Some(id)) => {
+            let name = value.and_then(|v| v.as_str()).map(|n| n.trim().chars().take(40).collect::<String>()).unwrap_or_default();
+            with_app(|a| {
+                if name.is_empty() {
+                    a.settings.host_names.remove(id);
+                } else {
+                    a.settings.host_names.insert(id.to_string(), name);
+                }
+                save_settings(a);
+            });
         }
         ("forget", _) => {
             forget_mac();
@@ -866,9 +901,10 @@ fn on_command(id: usize) {
             log("settings file opened: pointer_scale and hid_report_interval_ms apply when saved; other fields after a restart");
         }
         ID_OPEN => open_ui(None),
+        ID_NEXT => crate::hogp::host_cmd(crate::hogp::HostCmd::Next),
         ID_FORGET if open_ui_ok(Some("pairing")) => {}
         ID_PAIR if open_ui_ok(Some("pairing")) => {
-            if !crate::hogp::PAIRING.load(Ordering::SeqCst) && !with_app(|a| a.settings.hid_host.is_some()).unwrap_or(false) {
+            if !crate::hogp::PAIRING.load(Ordering::SeqCst) {
                 start_pairing();
             }
         }
@@ -880,18 +916,7 @@ fn on_command(id: usize) {
                 forget_mac();
             }
         }
-        ID_PAIR => {
-            let paired = with_app(|a| a.settings.hid_host.is_some()).unwrap_or(false);
-            if paired {
-                let q = wide("Pair a different Mac?\n\nThe current Mac is forgotten first. On that Mac, also remove this PC (System Settings › Bluetooth › (i) › Forget This Device), or it may connect again.");
-                let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(q.as_ptr()), w!("Edgewalker"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
-                if r != IDYES {
-                    return;
-                }
-                forget_mac();
-            }
-            start_pairing();
-        }
+        ID_PAIR => start_pairing(),
         ID_LOG => {
             let p = wide(&crate::logfile::path().to_string_lossy());
             unsafe {
@@ -945,18 +970,27 @@ fn on_link_event(ev: LinkEvent) {
         }
         LinkEvent::Msg(_) => {}
         LinkEvent::HidPaired(id) => {
+            let id_for_name = id.clone();
             let r = with_app(|a| {
-                a.settings.hid_host = Some(id);
+                a.settings.add_host(id);
                 a.settings.save(&crate::config::path())
             });
             match r {
                 Some(Ok(())) => {
                     log("Mac paired and remembered");
-                    notify("Mac paired", "Move the pointer past the screen edge to control the Mac.");
+                    // Ask for a name right away (the window shows a dialog).
+                    if open_ui_ok(Some("pairing")) {
+                        crate::ui::ask_name(&id_for_name);
+                    } else {
+                        notify("Mac paired", "Move the pointer past the screen edge to control the Mac.");
+                    }
                 }
                 Some(Err(e)) => log(format!("saving the paired Mac FAILED: {e}")),
                 None => log("saving the paired Mac FAILED: app state unavailable"),
             }
+        }
+        LinkEvent::Hosts(h) => {
+            with_app(|a| a.hosts = h);
         }
         LinkEvent::Down(e) => {
             let was_up = with_app(|a| {
@@ -1203,7 +1237,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
         None => {
             // First run (no Mac yet) or --pair: open the pairing window and
             // show the guide once the tray exists.
-            if settings.hid_host.is_none() {
+            if settings.hosts().is_empty() {
                 pair = true;
             }
             show_guide = pair;
@@ -1216,7 +1250,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
                         pointer_mode: settings.pointer_mode,
                         report_interval_ms: settings.hid_report_interval_ms,
                         invert_wheel: settings.invert_wheel,
-                        host: if pair { None } else { settings.hid_host.clone() },
+                        hosts: settings.hosts(),
                         pairing: pair,
                         require_encryption: true,
                     },
@@ -1239,6 +1273,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             link_out: link.out.clone(),
             remote_accepting: false,
             link_info: None,
+            hosts: Vec::new(),
             last_status: String::new(),
             t0: Instant::now(),
             cursor_hidden: false,

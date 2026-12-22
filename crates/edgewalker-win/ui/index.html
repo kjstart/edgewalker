@@ -171,6 +171,12 @@
   dialog::backdrop { background: rgba(0,0,0,.25); }
   dialog h3 { margin: 0 0 8px; font: 600 18px "Segoe UI Variable Display", "Segoe UI", sans-serif; }
   dialog p { margin: 0 0 18px; color: var(--text-2); }
+  dialog input[type="text"] {
+    width: 100%; margin: 0 0 18px; padding: 7px 10px; border-radius: 5px; font: inherit; color: var(--text);
+    border: 1px solid var(--stroke); border-bottom: 1px solid var(--indigo-soft); background: var(--surface-2);
+  }
+  .mac-state { font-size: 12px; color: var(--text-2); }
+  .mac-state.active { color: var(--ok); }
   dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
 
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
@@ -201,7 +207,7 @@
       <button class="slot" data-edge="Top">Above</button>
       <button class="slot" data-edge="Bottom">Below</button>
       <div class="screen" id="pc"><b id="pcName">This PC</b></div>
-      <div class="screen" id="mac"><b>Mac</b></div>
+      <div class="screen" id="mac"><b id="macLabel">Mac</b></div>
       <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 6.2-6.4 2.2-2.2 6.4z" fill="#facc15" stroke="#3730a3" stroke-width="1.8" stroke-linejoin="round"/></svg>
       <div class="stage-caption"><span id="edgeText"></span><span class="chip"><span class="dot" id="linkDot"></span><span id="linkText"></span></span></div>
     </div>
@@ -216,6 +222,10 @@
       <div class="row">
         <div class="label">Start with Windows<small>Runs in the notification area when you sign in.</small></div>
         <button class="toggle" role="switch" id="autostart" aria-label="Start with Windows"></button>
+      </div>
+      <div class="row" id="nextRow" hidden>
+        <div class="label">Next Mac<small>Sends the keyboard and mouse to the next connected Mac.</small></div>
+        <button class="btn" id="nextMac">Next Mac</button>
       </div>
       <div class="row">
         <div class="label">Switch now<small id="switchHint"></small></div>
@@ -285,10 +295,10 @@
     <h1>Pairing</h1>
     <p class="lede" id="pairLede"></p>
     <div class="panel" id="pairedPanel">
+      <div id="macList"></div>
       <div class="row">
-        <div class="label"><span id="pairedName">No Mac paired</span><small id="pairedSub"></small></div>
-        <button class="btn" id="pairBtn">Pair a Mac</button>
-        <button class="btn danger" id="forgetBtn">Forget</button>
+        <div class="label"><span id="pairSummary">No Mac paired</span></div>
+        <button class="btn primary" id="pairBtn">Pair a Mac</button>
       </div>
     </div>
     <div id="guide" hidden>
@@ -323,6 +333,13 @@
     </div>
   </section>
 </main>
+
+<dialog id="nameBox">
+  <h3>Name this Mac</h3>
+  <p>Shown in Edgewalker only, to tell your Macs apart.</p>
+  <input type="text" id="nameInput" maxlength="40" aria-label="Mac name">
+  <div class="actions"><button class="btn" id="nameCancel">Later</button><button class="btn primary" id="nameSave">Save</button></div>
+</dialog>
 
 <dialog id="confirm">
   <h3 id="cTitle"></h3>
@@ -420,14 +437,18 @@ function render(s) {
   $("autostart").setAttribute("aria-checked", !!s.autostart);
   if (!recording) { $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey); }
 
-  $("pairLede").textContent = s.paired
-    ? "This PC sends its keyboard and mouse only to the paired Mac."
+  const macs = s.macs || [];
+  const active = macs.find(m => m.active);
+  $("macLabel").textContent = active ? active.name : (macs[0] ? macs[0].name : "Mac");
+  $("nextRow").hidden = macs.filter(m => m.online).length < 2;
+  $("pairLede").textContent = macs.length
+    ? "Paired Macs connect by themselves whenever Edgewalker runs. One of them gets the keyboard and mouse at a time."
     : "Pair a Mac once; after that it connects by itself whenever Edgewalker runs.";
-  $("pairedName").textContent = s.paired ? (s.macName || "Mac") : "No Mac paired";
-  $("pairedSub").textContent = s.paired ? (s.connected ? "Connected" : "Not connected right now") : "";
-  $("pairBtn").textContent = s.paired ? "Pair a different Mac" : "Pair a Mac";
+  renderMacs(macs);
+  $("pairSummary").textContent = macs.length === 0 ? "No Mac paired" : macs.length === 1 ? "1 Mac paired" : `${macs.length} Macs paired`;
+  $("pairBtn").textContent = macs.length ? "Pair another Mac" : "Pair a Mac";
   $("pairBtn").disabled = s.pairing;
-  $("forgetBtn").hidden = !s.paired;
+  if (pendingName && macs.some(m => m.id === pendingName) && !$("nameBox").open) askName(pendingName);
   if ($("guide").hidden !== !s.pairing) { $("guide").hidden = !s.pairing; if (!first) fit(); }
 
   $("ver").textContent = s.version; $("logPath").textContent = s.logPath;
@@ -450,17 +471,58 @@ numberSetting($("scale"), $("scaleRange"), "pointerScale", 0.05, 5);
 numberSetting($("interval"), $("intervalRange"), "intervalMs", 15, 50);
 numberSetting($("macW"), null, "macWidth", 640, 8000);
 numberSetting($("macH"), null, "macHeight", 480, 5000);
-$("pairBtn").onclick = async () => {
-  if (S.paired && !await confirmBox("Pair a different Mac?",
-      "The current Mac is forgotten first. On that Mac, also remove this PC in System Settings › Bluetooth, or it may connect again.",
-      "Forget and pair")) return;
-  send("pair");
-};
-$("forgetBtn").onclick = async () => {
-  if (await confirmBox("Forget this Mac?",
-      "This PC stops sending it keyboard and mouse input now. On the Mac, also remove this PC in System Settings › Bluetooth.",
-      "Forget")) send("forget");
-};
+$("pairBtn").onclick = () => send("pair");
+$("nextMac").onclick = () => send("nextHost");
+
+// Paired Macs: one row each.
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function renderMacs(macs) {
+  const list = $("macList");
+  if (list.dataset.sig === JSON.stringify(macs)) return; // keep focus when nothing changed
+  list.dataset.sig = JSON.stringify(macs);
+  list.innerHTML = macs.map(m => `
+    <div class="row" data-id="${esc(m.id)}">
+      <div class="label">${esc(m.name)}<small class="mac-state ${m.active ? "active" : ""}">${
+        m.active ? "Gets the keyboard and mouse" : m.online ? "Connected" : "Not connected"}${
+        m.btName && m.btName !== m.name ? " · " + esc(m.btName) : ""}</small></div>
+      ${m.online && !m.active ? `<button class="btn" data-act="use">Use</button>` : ""}
+      <button class="btn" data-act="rename">Rename</button>
+      <button class="btn danger" data-act="forget">Forget</button>
+    </div>`).join("");
+}
+$("macList").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.closest(".row").dataset.id;
+  const mac = (S.macs || []).find(m => m.id === id);
+  if (!mac) return;
+  if (b.dataset.act === "use") send("activateHost", { key: id });
+  if (b.dataset.act === "rename") askName(id);
+  if (b.dataset.act === "forget" && await confirmBox(`Forget ${mac.name}?`,
+      "This PC stops sending it keyboard and mouse input now. On that Mac, also remove this PC in System Settings › Bluetooth, or it keeps connecting.",
+      "Forget")) send("forgetHost", { key: id });
+});
+
+// Naming: asked right after a Mac pairs, and from Rename.
+let pendingName = null;
+function askName(id) {
+  const mac = (S && S.macs || []).find(m => m.id === id);
+  if (!mac) { pendingName = id; return; } // the list arrives a moment later
+  pendingName = null;
+  const box = $("nameBox");
+  if (box.open) return;
+  $("nameInput").value = mac.name;
+  const done = save => {
+    box.close();
+    if (save) send("renameHost", { key: id, value: $("nameInput").value.trim() });
+  };
+  $("nameSave").onclick = () => done(true);
+  $("nameCancel").onclick = () => done(false);
+  $("nameInput").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); done(true); } };
+  box.oncancel = () => done(false);
+  box.showModal();
+  $("nameInput").select();
+}
 $("cancelPair").onclick = () => send("stopPairing");
 
 // Hotkey recorder. While it listens, Edgewalker's own hotkeys are paused so
@@ -521,6 +583,7 @@ window.chrome?.webview?.addEventListener("message", e => {
   const m = e.data;
   if (m.state) render(m.state);
   if (m.error) $("hkNote").textContent = m.error;
+  if (m.askName) askName(m.askName);
   if (m.page) show(m.page);
 });
 send("ready");

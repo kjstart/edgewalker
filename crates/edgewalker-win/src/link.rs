@@ -18,6 +18,17 @@ pub enum LinkEvent {
     Down(String),
     /// A new Mac was bonded; remember its device id.
     HidPaired(String),
+    /// Paired Macs: which are connected, which one gets the input.
+    Hosts(Vec<HostState>),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HostState {
+    pub id: String,
+    /// Name the Mac reports over Bluetooth (may be empty).
+    pub bt_name: String,
+    pub online: bool,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Default)]

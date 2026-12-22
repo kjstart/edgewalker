@@ -24,7 +24,7 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::*;
 use windows::Devices::Bluetooth::*;
 use windows::Foundation::TypedEventHandler;
 
-use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo};
+use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo, HostState};
 
 /// Log to the app log file (no key contents, only counts and timings).
 pub fn hlog(s: &str) {
@@ -35,6 +35,23 @@ pub fn hlog(s: &str) {
 pub static PAIRING: AtomicBool = AtomicBool::new(false);
 /// Set by the tray to drop the paired Mac now (the link thread clears it).
 pub static FORGET: AtomicBool = AtomicBool::new(false);
+/// Requests from the UI about paired Macs.
+#[derive(Debug, Clone)]
+pub enum HostCmd {
+    /// Make the next connected paired Mac the active one.
+    Next,
+    /// Make this Mac the active one (if connected).
+    Activate(String),
+    /// Stop sending to this Mac and forget it.
+    Forget(String),
+}
+pub static HOST_CMDS: Mutex<Vec<HostCmd>> = Mutex::new(Vec::new());
+
+pub fn host_cmd(c: HostCmd) {
+    if let Ok(mut q) = HOST_CMDS.lock() {
+        q.push(c);
+    }
+}
 
 fn who(s: windows::core::Result<GattSession>) -> String {
     s.and_then(|s| s.DeviceId()).and_then(|d| d.Id()).map(|i| i.to_string()).unwrap_or_else(|_| "?".into())
@@ -61,9 +78,10 @@ pub struct HogpParams {
     /// Pointer report period; must stay below what the Mac consumes.
     pub report_interval_ms: f64,
     pub invert_wheel: bool,
-    /// Device id (WinRT) of the paired Mac; None = not paired yet.
-    pub host: Option<String>,
-    /// Discoverable and accept the first new host.
+    /// Device ids (WinRT) of the paired Macs, in pairing order. Several Macs
+    /// may stay connected at once; reports go to one of them (the active one).
+    pub hosts: Vec<String>,
+    /// Accept the next new host that subscribes.
     pub pairing: bool,
     pub require_encryption: bool,
 }
@@ -265,7 +283,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     log(format!(
         "HID service advertising: {:?} (pairing mode={})",
         provider.AdvertisementStatus().map_err(e("status"))?,
-        p.pairing || p.host.is_none()
+        p.pairing || p.hosts.is_empty()
     ));
     Ok(Published { _hid: provider, _battery: battery.ok(), chars: Chars { keyboard, mouse_abs, mouse_rel }, last: [lk, la, lr] })
 }
@@ -284,10 +302,19 @@ fn host_client(c: &GattLocalCharacteristic, host: &Option<String>) -> Option<(Ga
     None
 }
 
-fn other_clients(c: &GattLocalCharacteristic, host: &Option<String>) -> usize {
+/// Device ids of every host subscribed to `c`.
+fn subscribed_ids(c: &GattLocalCharacteristic) -> Vec<String> {
     c.SubscribedClients()
-        .map(|v| v.into_iter().filter(|cl| cl.Session().and_then(|s| s.DeviceId()).and_then(|d| d.Id()).map(|i| Some(i.to_string()) != *host).unwrap_or(true)).count())
-        .unwrap_or(0)
+        .map(|v| v.into_iter().filter_map(|cl| cl.Session().and_then(|s| s.DeviceId()).and_then(|d| d.Id()).ok().map(|i| i.to_string())).collect())
+        .unwrap_or_default()
+}
+
+/// True when `id` subscribed to every input report it will be sent.
+fn fully_subscribed(c: &Chars, id: &str, mode: PointerMode) -> bool {
+    let h = Some(id.to_string());
+    host_client(&c.keyboard, &h).is_some()
+        && (mode == PointerMode::Relative || host_client(&c.mouse_abs, &h).is_some())
+        && c.mouse_rel.as_ref().is_none_or(|r| host_client(r, &h).is_some())
 }
 
 /// Publish the HID service for a few seconds without hooks or input
@@ -300,7 +327,7 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
         pointer_mode: PointerMode::Absolute,
         report_interval_ms: 17.0,
         invert_wheel: false,
-        host: None,
+        hosts: Vec::new(),
         pairing: false,
         require_encryption: true,
     };
@@ -389,6 +416,11 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut hid = HidState::new(p.pointer_mode, bounds, p.invert_wheel);
     let t0 = Instant::now();
     let mut connected: Option<(String, Option<BluetoothLEDevice>)> = None;
+    // Which paired Mac to make active next (after a "next Mac" request).
+    let mut preferred: Option<String> = None;
+    let mut names: std::collections::HashMap<String, String> = Default::default();
+    let mut last_online: Vec<String> = Vec::new();
+    let mut last_snapshot: Vec<(bool, bool)> = vec![(true, true)]; // forces the first report
     let mut last_pair_check = Instant::now();
     let mut warned_unpaired = false;
     let mut pace = Duration::from_millis(10);
@@ -456,48 +488,117 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         }
         // ---- tray commands
         if FORGET.swap(false, Ordering::SeqCst) {
-            p.host = None;
+            p.hosts.clear();
+            preferred = None;
             if connected.take().is_some() {
                 clients = None;
                 let _ = model.on_link_down();
                 let _ = model.set_accepting(false);
                 hid.release_all();
-                ev(LinkEvent::Down("paired Mac forgotten".into()));
+                ev(LinkEvent::Down("paired Macs forgotten".into()));
             }
-            log("paired Mac forgotten".into());
+            log("all paired Macs forgotten".into());
             dirty.store(true, Ordering::SeqCst);
         }
-        if PAIRING.load(Ordering::SeqCst) && p.host.is_none() && connected.is_none() && last_pair_check.elapsed() >= Duration::from_secs(1) {
+        if PAIRING.load(Ordering::SeqCst) && last_pair_check.elapsed() >= Duration::from_secs(1) {
             // re-evaluate hosts that subscribed before pairing was switched on
             last_pair_check = Instant::now();
             dirty.store(true, Ordering::SeqCst);
         }
+        let cmds: Vec<HostCmd> = HOST_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for cmd in cmds {
+            let online: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode)).cloned().collect();
+            let cur = connected.as_ref().map(|(id, _)| id.clone());
+            let target = match &cmd {
+                HostCmd::Next => match cur.as_ref().and_then(|c| online.iter().position(|h| h == c)) {
+                    Some(i) => online.get((i + 1) % online.len()).cloned(),
+                    None => online.first().cloned(),
+                },
+                HostCmd::Activate(id) => online.iter().find(|h| *h == id).cloned(),
+                HostCmd::Forget(id) => {
+                    p.hosts.retain(|h| h != id);
+                    if preferred.as_ref() == Some(id) {
+                        preferred = None;
+                    }
+                    log(format!("forgot paired Mac {}", names.get(id).cloned().unwrap_or_else(|| id.clone())));
+                    if cur.as_ref() == Some(id) {
+                        connected = None;
+                        clients = None;
+                        hid.release_all();
+                        let _ = model.on_link_down();
+                        let _ = model.set_accepting(false);
+                        ev(LinkEvent::Down("Mac forgotten".into()));
+                    }
+                    last_online.clear(); // report the new list
+                    dirty.store(true, Ordering::SeqCst);
+                    continue;
+                }
+            };
+            match target {
+                Some(n) if Some(&n) != cur.as_ref() => {
+                    log(format!("active Mac -> {}", names.get(&n).cloned().unwrap_or_else(|| n.clone())));
+                    if connected.take().is_some() {
+                        clients = None;
+                        hid.release_all();
+                        let _ = model.on_link_down();
+                        let _ = model.set_accepting(false);
+                        ev(LinkEvent::Down("switching to another Mac".into()));
+                    }
+                    preferred = Some(n);
+                    last_online.clear();
+                    dirty.store(true, Ordering::SeqCst);
+                }
+                _ => log(format!("{cmd:?}: no other paired Mac connected ({} online)", online.len())),
+            }
+        }
         // ---- connection / subscription state
         if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
             clients = None;
-            let abs_ok = p.pointer_mode == PointerMode::Relative || host_client(&pubd.chars.mouse_abs, &p.host).is_some();
-            let rel_ok = pubd.chars.mouse_rel.as_ref().is_none_or(|r| host_client(r, &p.host).is_some());
-            let now = host_client(&pubd.chars.keyboard, &p.host).filter(|_| abs_ok && rel_ok);
-            let others = other_clients(&pubd.chars.keyboard, &p.host);
-            if others > 0 && p.host.is_some() && !warned_others {
-                log(format!("{others} other Bluetooth host(s) subscribed; they receive nothing"));
+            let subs = subscribed_ids(&pubd.chars.keyboard);
+            // Pairing: the first new host that subscribed to everything is added.
+            if PAIRING.load(Ordering::SeqCst) {
+                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && fully_subscribed(&pubd.chars, id, p.pointer_mode)).cloned() {
+                    log(format!("remembering paired Mac {id} ({} paired now)", p.hosts.len() + 1));
+                    PAIRING.store(false, Ordering::SeqCst);
+                    p.hosts.push(id.clone());
+                    preferred = Some(id.clone());
+                    ev(LinkEvent::HidPaired(id));
+                }
+            }
+            let strangers = subs.iter().filter(|id| !p.hosts.contains(id)).count();
+            if strangers > 0 && !warned_others {
+                log(format!("{strangers} unpaired Bluetooth host(s) subscribed; they receive nothing"));
                 warned_others = true;
             }
-            match (&connected, now) {
-                (None, Some((_, id))) => {
-                    if p.host.is_none() {
-                        if !PAIRING.load(Ordering::SeqCst) {
-                            if !warned_unpaired {
-                                log("a host subscribed but pairing is off; use the tray: Pair a Mac…".into());
-                                warned_unpaired = true;
-                            }
-                            continue;
-                        }
-                        log(format!("remembering paired Mac {id}"));
-                        PAIRING.store(false, Ordering::SeqCst);
-                        ev(LinkEvent::HidPaired(id.clone()));
-                        p.host = Some(id.clone());
-                    }
+            if p.hosts.is_empty() && !subs.is_empty() && !PAIRING.load(Ordering::SeqCst) && !warned_unpaired {
+                log("a host subscribed but pairing is off; use Pairing › Pair a Mac".into());
+                warned_unpaired = true;
+            }
+            // Which paired Macs are connected now (multi-Mac diagnostics).
+            let online: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode)).cloned().collect();
+            for id in &online {
+                if !names.contains_key(id) {
+                    let n = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok()).and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
+                    names.insert(id.clone(), if n.is_empty() { id.clone() } else { n });
+                }
+            }
+            let changed = online != last_online;
+            if changed {
+                let list: Vec<String> = online.iter().map(|i| names.get(i).cloned().unwrap_or_default()).collect();
+                log(format!("paired Macs connected: {}/{} {:?}; advertising {:?}", online.len(), p.hosts.len(), list, pubd._hid.AdvertisementStatus().ok()));
+                last_online = online.clone();
+            }
+            let cur_ok = connected.as_ref().is_some_and(|(id, _)| online.contains(id));
+            if connected.is_some() && !cur_ok {
+                connected = None;
+                let _ = model.on_link_down();
+                let _ = model.set_accepting(false);
+                hid.release_all();
+                ev(LinkEvent::Down("Mac disconnected or unsubscribed".into()));
+            }
+            if connected.is_none() {
+                let pick = preferred.clone().filter(|h| online.contains(h)).or_else(|| online.first().cloned());
+                if let Some(id) = pick {
                     let dev = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
                     let mut info = LinkInfo { name: dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default(), ..Default::default() };
                     let mut params_request = String::new();
@@ -512,22 +613,25 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                         info.conn_interval_ms = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
                     }
                     pace = Duration::from_secs_f64((info.conn_interval_ms.unwrap_or(10.0) / 1000.0).max(0.008));
-                    log(format!("Mac connected: {:?} interval={:?} ms → pointer reports every {:.1} ms; preferred-params request: {}", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0, params_request));
+                    log(format!("active Mac: {:?} interval={:?} ms → pointer reports every {:.1} ms; preferred-params request: {}", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0, params_request));
                     cur_interval_ms = info.conn_interval_ms;
+                    last_latency = None;
                     connected = Some((id, dev));
                     while out_rx.try_recv().is_ok() {} // never replay stale input
                     let _ = model.set_accepting(true);
                     ev(LinkEvent::Up { info });
                     ev(LinkEvent::Msg(Msg::Status { accepting: true, width: p.mac_width as u16, height: p.mac_height as u16 }));
                 }
-                (Some(_), None) => {
-                    connected = None;
-                    let _ = model.on_link_down();
-                    let _ = model.set_accepting(false);
-                    hid.release_all();
-                    ev(LinkEvent::Down("Mac disconnected or unsubscribed".into()));
-                }
-                _ => {}
+            }
+            let active = connected.as_ref().map(|(id, _)| id.clone());
+            let snapshot: Vec<HostState> = p
+                .hosts
+                .iter()
+                .map(|h| HostState { id: h.clone(), bt_name: names.get(h).filter(|n| *n != h).cloned().unwrap_or_default(), online: online.contains(h), active: active.as_ref() == Some(h) })
+                .collect();
+            if changed || snapshot.iter().map(|h| (h.online, h.active)).collect::<Vec<_>>() != last_snapshot {
+                last_snapshot = snapshot.iter().map(|h| (h.online, h.active)).collect();
+                ev(LinkEvent::Hosts(snapshot));
             }
         }
 

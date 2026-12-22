@@ -40,8 +40,48 @@ pub struct Settings {
     /// Standard-HID mode: pointer report period in ms. Keep it at or above
     /// what the Mac consumes (~60/s): faster sends queue up and lag.
     pub hid_report_interval_ms: f64,
-    /// Standard-HID mode: WinRT device id of the paired Mac.
+    /// First paired Mac (kept for older versions; see `hid_hosts`).
     pub hid_host: Option<String>,
+    /// WinRT device ids of all paired Macs, in pairing order.
+    pub hid_hosts: Vec<String>,
+    /// Names the user gave the paired Macs (device id -> name).
+    pub host_names: std::collections::BTreeMap<String, String>,
+}
+
+impl Settings {
+    /// All paired Macs (merges the older single `hid_host`).
+    pub fn hosts(&self) -> Vec<String> {
+        let mut v = self.hid_hosts.clone();
+        if let Some(h) = &self.hid_host {
+            if !v.contains(h) {
+                v.insert(0, h.clone());
+            }
+        }
+        v
+    }
+
+    pub fn add_host(&mut self, id: String) {
+        let mut v = self.hosts();
+        if !v.contains(&id) {
+            v.push(id);
+        }
+        self.hid_host = v.first().cloned();
+        self.hid_hosts = v;
+    }
+
+    pub fn forget_hosts(&mut self) {
+        self.hid_host = None;
+        self.hid_hosts.clear();
+        self.host_names.clear();
+    }
+
+    pub fn forget_host(&mut self, id: &str) {
+        let mut v = self.hosts();
+        v.retain(|h| h != id);
+        self.hid_host = v.first().cloned();
+        self.hid_hosts = v;
+        self.host_names.remove(id);
+    }
 }
 
 impl Default for Settings {
@@ -59,6 +99,8 @@ impl Default for Settings {
             pointer_mode: crate::hid::PointerMode::AbsoluteOnly,
             hid_report_interval_ms: 16.0,
             hid_host: None,
+            hid_hosts: Vec::new(),
+            host_names: Default::default(),
         }
     }
 }
@@ -131,5 +173,24 @@ mod tests {
         let s3: Settings = serde_json::from_str(r#"{"remote_edge":"Left","identity_secret":"00","trusted_peer":null}"#).unwrap();
         assert_eq!(s3.remote_edge, Edge::Left);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn several_hosts() {
+        let mut s = Settings::default();
+        s.hid_host = Some("old".into()); // written by 0.10 and earlier
+        assert_eq!(s.hosts(), vec!["old".to_string()]);
+        s.add_host("b".into());
+        s.add_host("c".into());
+        s.add_host("b".into());
+        assert_eq!(s.hosts(), vec!["old", "b", "c"]);
+        s.host_names.insert("b".into(), "Den".into());
+        s.forget_host("old");
+        assert_eq!(s.hosts(), vec!["b", "c"]);
+        assert_eq!(s.hid_host.as_deref(), Some("b"));
+        s.forget_host("b");
+        assert!(s.host_names.is_empty());
+        s.forget_hosts();
+        assert!(s.hosts().is_empty());
     }
 }
