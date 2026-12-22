@@ -615,12 +615,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 let dev = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
                 let n = dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
                 names.insert(id.clone(), if n.is_empty() { id.clone() } else { n });
-                // A Mac this PC already knows, connecting while "Pair" waits: the
-                // person just paired it again on the Mac. End pairing as a success
-                // (the app asks for its name) instead of waiting on.
-                if PAIRING.swap(false, Ordering::SeqCst) {
-                    log(format!("paired Mac {id} connected again while pairing; pairing done"));
-                    ev(LinkEvent::HidPaired(id.clone()));
+                // A Mac already paired here that comes back while "Pair" waits is
+                // not the new Mac (0.13.2 wrongly ended pairing on it).
+                if PAIRING.load(Ordering::SeqCst) {
+                    log(format!("paired Mac {id} reconnected while pairing; still waiting for a new Mac"));
                 }
                 let mut params_request = String::new();
                 let mut iv = None;
