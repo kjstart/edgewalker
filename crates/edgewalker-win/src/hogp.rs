@@ -325,6 +325,17 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
 /// Live pointer scale (f64 bits), changed from the tray.
 pub static SCALE_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3FF0_0000_0000_0000);
 
+/// Live pointer report period in ms (f64 bits), changed from the tray.
+/// 0 = use the start-up value. Never below MIN_REPORT_INTERVAL_MS.
+pub static INTERVAL_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Hard floor: the Mac grants a 15 ms connection interval; queuing faster
+/// than that filled the adapter.
+pub const MIN_REPORT_INTERVAL_MS: f64 = 15.0;
+
+pub fn set_report_interval(ms: f64) {
+    INTERVAL_BITS.store(ms.to_bits(), Ordering::Relaxed);
+}
+
 pub fn set_pointer_scale(v: f64) {
     SCALE_BITS.store(v.to_bits(), Ordering::Relaxed);
 }
@@ -552,7 +563,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             }
         }
         let _ = pace_factor;
-        pace = Duration::from_secs_f64(p.report_interval_ms.max(cur_interval_ms.unwrap_or(15.0)) / 1000.0);
+        let live = f64::from_bits(INTERVAL_BITS.load(Ordering::Relaxed));
+        let want = if live > 0.0 { live } else { p.report_interval_ms };
+        pace = Duration::from_secs_f64(want.max(MIN_REPORT_INTERVAL_MS).max(cur_interval_ms.unwrap_or(15.0)) / 1000.0);
         let now_ms = t0.elapsed().as_millis() as u64;
         if matches!(msg, Some(Msg::MouseMove { .. })) {
             st_moves_in += 1;

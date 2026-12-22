@@ -50,6 +50,9 @@ const ID_SETTINGS: usize = 130;
 /// Mac pointer speed presets (standard HID mode): ID_SPEED + index.
 const ID_SPEED: usize = 140;
 const SPEEDS: [f64; 10] = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 1.0];
+/// Pointer report period presets (ms), standard HID mode: ID_INTERVAL + index.
+const ID_INTERVAL: usize = 160;
+const INTERVALS: [f64; 5] = [15.5, 16.0, 16.5, 17.0, 18.0];
 const ID_FORGET: usize = 131;
 const ID_QUIT: usize = 199;
 
@@ -460,8 +463,8 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn show_menu() {
-    let Some((status, enabled, edge, swap, paired, scale)) = with_app(|a| {
-        (status_text(a), a.router.enabled(), a.settings.remote_edge, a.settings.modifier_preset == ModifierPreset::SwapAltWin, a.settings.trusted_peer.is_some(), a.settings.pointer_scale)
+    let Some((status, enabled, edge, swap, paired, scale, interval)) = with_app(|a| {
+        (status_text(a), a.router.enabled(), a.settings.remote_edge, a.settings.modifier_preset == ModifierPreset::SwapAltWin, a.settings.trusted_peer.is_some(), a.settings.pointer_scale, a.settings.hid_report_interval_ms)
     }) else {
         return;
     };
@@ -486,6 +489,11 @@ fn show_menu() {
         add(0, "Mac pointer speed", MF_STRING | MF_GRAYED);
         for (i, v) in SPEEDS.iter().enumerate() {
             add(ID_SPEED + i, &format!("    × {v}"), MF_STRING | chk((scale - v).abs() < 1e-6));
+        }
+        add(0, "", MF_SEPARATOR);
+        add(0, "Mac pointer update interval", MF_STRING | MF_GRAYED);
+        for (i, v) in INTERVALS.iter().enumerate() {
+            add(ID_INTERVAL + i, &format!("    {v} ms"), MF_STRING | chk((interval - v).abs() < 1e-6));
         }
         add(0, "", MF_SEPARATOR);
         add(ID_SETTINGS, "Open settings file (hotkeys)…", MF_STRING);
@@ -584,6 +592,16 @@ fn on_command(id: usize) {
             update_tray();
         }
         ID_QUIT => unsafe { PostQuitMessage(0) },
+        x if (ID_INTERVAL..ID_INTERVAL + INTERVALS.len()).contains(&x) => {
+            let v = INTERVALS[x - ID_INTERVAL];
+            crate::hogp::set_report_interval(v);
+            with_app(|a| {
+                a.settings.hid_report_interval_ms = v;
+                save_settings(a);
+            });
+            crate::hogp::hlog(&format!("pointer update interval -> {v} ms"));
+            update_tray();
+        }
         x if (ID_SPEED..ID_SPEED + SPEEDS.len()).contains(&x) => {
             let v = SPEEDS[x - ID_SPEED];
             crate::hogp::set_pointer_scale(v);
