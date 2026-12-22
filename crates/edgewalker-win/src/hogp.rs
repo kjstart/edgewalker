@@ -315,6 +315,17 @@ fn host_client(c: &GattLocalCharacteristic, host: &Option<String>) -> Option<(Ga
     None
 }
 
+
+/// True when the Mac with this device id has a live Bluetooth link now.
+/// Windows keeps a bonded Mac listed as subscribed after it disconnects or
+/// forgets this PC, so a subscription alone does not mean it is there.
+fn link_live(id: &str) -> bool {
+    BluetoothLEDevice::FromIdAsync(&HSTRING::from(id))
+        .ok()
+        .and_then(|op| op.join().ok())
+        .and_then(|d| d.ConnectionStatus().ok())
+        == Some(BluetoothConnectionStatus::Connected)
+}
 /// Device ids of every host subscribed to `c`.
 fn subscribed_ids(c: &GattLocalCharacteristic) -> Vec<String> {
     c.SubscribedClients()
@@ -540,10 +551,16 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             log("all paired Macs forgotten".into());
             dirty.store(true, Ordering::SeqCst);
         }
-        if PAIRING.load(Ordering::SeqCst) && last_pair_check.elapsed() >= Duration::from_secs(1) {
-            // re-evaluate hosts that subscribed before pairing was switched on
+        // Once a second, re-check while pairing or while a paired Mac is still
+        // listed as subscribed but has no live link: Windows raises no
+        // subscription event when such a Mac connects again.
+        if last_pair_check.elapsed() >= Duration::from_secs(1) {
             last_pair_check = Instant::now();
-            dirty.store(true, Ordering::SeqCst);
+            if PAIRING.load(Ordering::SeqCst)
+                || p.hosts.iter().any(|h| !last_online.contains(h) && fully_subscribed(&pubd.chars, h, p.pointer_mode))
+            {
+                dirty.store(true, Ordering::SeqCst);
+            }
         }
         let cmds: Vec<HostCmd> = HOST_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for cmd in cmds {
@@ -571,7 +588,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             forgotten.retain(|id| subs.contains(id));
             // Pairing: the first new host that subscribed to everything is added.
             if PAIRING.load(Ordering::SeqCst) {
-                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id, p.pointer_mode)).cloned() {
+                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id, p.pointer_mode) && link_live(id)).cloned() {
                     log(format!("remembering paired Mac {id} ({} paired now)", p.hosts.len() + 1));
                     PAIRING.store(false, Ordering::SeqCst);
                     p.hosts.push(id.clone());
@@ -588,7 +605,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 warned_unpaired = true;
             }
             // Which paired Macs are connected now (multi-Mac diagnostics).
-            let online: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode)).cloned().collect();
+            let online: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode) && link_live(h)).cloned().collect();
             devs.retain(|id, _| online.contains(id));
             for id in &online {
                 if devs.contains_key(id) {
