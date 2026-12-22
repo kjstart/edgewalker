@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/edgewalker-core", "crates/edgewalker-win", "crates/edgewalker-mac"]
+members = ["crates/edgewalker-core", "crates/edgewalker-win"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"

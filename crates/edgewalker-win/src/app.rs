@@ -1,5 +1,5 @@
-//! `edgewalker run`: the controller. Low-level keyboard/mouse hooks feed
-//! the core Router; remote-bound input goes to the BLE link; a tray icon
+//! `edgewalker hid`: low-level keyboard/mouse hooks feed the core Router;
+//! remote-bound input goes to the HID-over-GATT thread (`hogp`); a tray icon
 //! shows state and offers pause / switch / settings.
 //!
 //! Everything that touches the Router runs on the main (hook) thread. The
@@ -12,8 +12,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use edgewalker_core::config::{to_hex, ModifierPreset, Settings, TrustedPeer};
-use edgewalker_core::crypto::fingerprint;
+use edgewalker_core::config::{ModifierPreset, Settings};
 use edgewalker_core::keymap::{hid_to_win_scancode, win_scancode_to_hid};
 use edgewalker_core::protocol::{Edge, KeyAction, Msg};
 use edgewalker_core::router::{Action, Decision, Input, Rect, Router, Target};
@@ -26,7 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::ble::{self, LinkEvent, LinkInfo};
+use crate::link::{LinkEvent, LinkInfo};
 
 /// dwExtraInfo tag on our own injected events: the hooks pass them through
 /// untouched, so injected input can never be captured and forwarded.
@@ -34,7 +33,6 @@ const MAGIC: usize = 0x5548_4944;
 const WM_APP_LINK: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
 const WM_APP_DEFERRED: u32 = WM_APP + 3;
-const WM_APP_PAIR: u32 = WM_APP + 4;
 const TIMER_WATCHDOG: usize = 1;
 const WTS_SESSION_LOCK: u32 = 7;
 const PBT_APMSUSPEND: u32 = 4;
@@ -66,18 +64,13 @@ struct WinApp {
     router: Router,
     settings: Settings,
     link_out: Sender<Msg>,
-    peer_trusted: bool,
-    peer: Option<[u8; 32]>,
-    pending_pair: Option<([u8; 32], u32)>,
     remote_accepting: bool,
     link_info: Option<LinkInfo>,
     last_status: String,
-    last_rtt_ms: Option<f64>,
     t0: Instant,
     cursor_hidden: bool,
     hook_suspect: u32,
     deferred: VecDeque<Action>,
-    frames_lost: u64,
     unmapped_keys: u64,
     hook_calls: u64,
     hook_slow: u64,
@@ -400,19 +393,17 @@ fn refresh_screen() {
 // ---------------------------------------------------------------- tray
 
 fn status_text(a: &WinApp) -> String {
-    let link = match (&a.link_info, a.peer_trusted, a.remote_accepting) {
-        (None, _, _) => "searching for Mac…".to_string(),
-        (Some(_), false, _) => "connected — not paired".into(),
-        (Some(_), true, false) => "connected — Mac not accepting".into(),
-        (Some(_), true, true) => "connected".into(),
+    let link = match (&a.link_info, a.remote_accepting) {
+        (None, _) => "waiting for the Mac to connect…",
+        (Some(_), false) => "connected — not ready",
+        (Some(_), true) => "connected",
     };
     let target = match a.router.target() {
         Target::Local => "this PC",
         Target::Remote => "Mac",
     };
-    let rtt = a.last_rtt_ms.map(|r| format!(", RTT {r:.0} ms")).unwrap_or_default();
     let paused = if a.router.enabled() { "" } else { " (paused)" };
-    format!("Controlling {target}{paused} · {link}{rtt}")
+    format!("Controlling {target}{paused} · {link}")
 }
 
 fn set_tip(nid: &mut NOTIFYICONDATAW, s: &str) {
@@ -472,7 +463,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn show_menu() {
     let Some((status, enabled, edge, swap, paired, scale, interval)) = with_app(|a| {
-        (status_text(a), a.router.enabled(), a.settings.remote_edge, a.settings.modifier_preset == ModifierPreset::SwapAltWin, a.settings.trusted_peer.is_some(), a.settings.pointer_scale, a.settings.hid_report_interval_ms)
+        (status_text(a), a.router.enabled(), a.settings.remote_edge, a.settings.modifier_preset == ModifierPreset::SwapAltWin, a.settings.hid_host.is_some(), a.settings.pointer_scale, a.settings.hid_report_interval_ms)
     }) else {
         return;
     };
@@ -543,7 +534,7 @@ fn rebuild_router() {
             r.set_park(primary_center());
             let t = a.t0.elapsed().as_millis() as u64;
             if a.link_info.is_some() {
-                r.handle(Input::RemoteStatus { accepting: a.remote_accepting && a.peer_trusted }, t);
+                r.handle(Input::RemoteStatus { accepting: a.remote_accepting }, t);
             }
             r.handle(Input::SetEnabled(enabled), t);
             a.router = r;
@@ -591,12 +582,12 @@ fn on_command(id: usize) {
             log("edit hotkeys in the settings file, then restart Edgewalker");
         }
         ID_FORGET => {
+            // Takes effect at the next start: then only `--pair` accepts a Mac.
             with_app(|a| {
-                a.settings.trusted_peer = None;
-                a.peer_trusted = false;
+                a.settings.hid_host = None;
                 save_settings(a);
             });
-            route(Input::RemoteStatus { accepting: false }, false);
+            log("paired Mac forgotten; also Forget This Device on the Mac, then run `edgewalker hid --pair`");
             update_tray();
         }
         ID_QUIT => unsafe { PostQuitMessage(0) },
@@ -628,50 +619,20 @@ fn on_command(id: usize) {
 
 fn on_link_event(ev: LinkEvent) {
     match ev {
-        LinkEvent::Up { peer, sas, trusted: _, os_bonded, info } => {
-            // Judge trust against the current settings, not the link thread's
-            // start-up snapshot (pairing may have happened since).
-            let trusted = os_bonded || with_app(|a| a.settings.trusted_key() == Some(peer)).unwrap_or(false);
-            log(format!(
-                "link up: Mac {} addr={:012X} att_mtu={} conn_interval={:?} ms (request: {}) trusted={trusted}",
-                fingerprint(&peer),
-                info.address,
-                info.max_pdu,
-                info.conn_interval_ms,
-                info.conn_params_request
-            ));
+        LinkEvent::Up { info } => {
+            log(format!("Mac connected: {:?} conn_interval={:?} ms", info.name, info.conn_interval_ms));
             with_app(|a| {
                 a.link_info = Some(info);
-                a.peer = Some(peer);
-                a.peer_trusted = trusted;
                 a.remote_accepting = false;
-                if !trusted {
-                    a.pending_pair = Some((peer, sas));
-                }
             });
-            if !trusted {
-                unsafe {
-                    let _ = PostMessageW(Some(hwnd()), WM_APP_PAIR, WPARAM(0), LPARAM(0));
-                }
-            }
         }
         LinkEvent::Msg(Msg::Status { accepting, width, height }) => {
-            let trusted = with_app(|a| {
-                a.remote_accepting = accepting;
-                a.peer_trusted
-            })
-            .unwrap_or(false);
-            log(format!("Mac status: accepting={accepting} screen={width}x{height} pt"));
-            route(Input::RemoteStatus { accepting: accepting && trusted }, false);
+            with_app(|a| a.remote_accepting = accepting);
+            log(format!("Mac model: accepting={accepting} screen={width}x{height} pt"));
+            route(Input::RemoteStatus { accepting }, false);
         }
         LinkEvent::Msg(Msg::Returned { edge, pos }) => {
             route(Input::RemoteReturned { edge, pos }, false);
-        }
-        LinkEvent::Msg(Msg::Pong { t_us, .. }) => {
-            with_app(|a| {
-                let now = ble::micros_since(a.t0);
-                a.last_rtt_ms = Some(now.wrapping_sub(t_us) as f64 / 1000.0);
-            });
         }
         LinkEvent::Msg(_) => {}
         LinkEvent::HidPaired(id) => {
@@ -685,16 +646,11 @@ fn on_link_event(ev: LinkEvent) {
                 None => crate::hogp::hlog("saving hid_host FAILED: app state unavailable"),
             }
         }
-        LinkEvent::FramesLost(n) => {
-            with_app(|a| a.frames_lost += n as u64);
-        }
         LinkEvent::Down(e) => {
             let was_up = with_app(|a| {
                 let up = a.link_info.is_some();
                 a.link_info = None;
                 a.remote_accepting = false;
-                a.pending_pair = None;
-                a.last_rtt_ms = None;
                 up
             })
             .unwrap_or(false);
@@ -703,34 +659,6 @@ fn on_link_event(ev: LinkEvent) {
             }
             route(Input::LinkDown, false);
         }
-    }
-    update_tray();
-}
-
-fn prompt_pairing() {
-    let Some(Some((peer, sas))) = with_app(|a| a.pending_pair) else { return };
-    let text = wide(&format!(
-        "A Mac running Edgewalker wants to pair.\n\nMac key: {}\n\nCheck that the Mac shows the same code:\n\n        {sas:06}\n\nAllow this PC's keyboard and mouse to control that Mac?",
-        fingerprint(&peer)
-    ));
-    let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(text.as_ptr()), w!("Edgewalker — pair with Mac"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
-    let accepted = r == IDYES;
-    let route_status = with_app(|a| {
-        if a.pending_pair.map(|p| p.0) != Some(peer) {
-            return None;
-        }
-        a.pending_pair = None;
-        if accepted {
-            a.settings.trusted_peer = Some(TrustedPeer { name: format!("Mac {}", fingerprint(&peer)), public_key: to_hex(&peer) });
-            a.peer_trusted = true;
-            save_settings(a);
-            log("Mac paired");
-        }
-        Some(a.remote_accepting && a.peer_trusted)
-    })
-    .flatten();
-    if let Some(acc) = route_status {
-        route(Input::RemoteStatus { accepting: acc }, false);
     }
     update_tray();
 }
@@ -757,10 +685,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             let acts: Vec<Action> = with_app(|a| a.deferred.drain(..).collect()).unwrap_or_default();
             perform(Decision { swallow: false, actions: acts }, false);
-            LRESULT(0)
-        }
-        WM_APP_PAIR => {
-            prompt_pairing();
             LRESULT(0)
         }
         WM_APP_TRAY => {
@@ -839,36 +763,27 @@ unsafe extern "system" fn ctrl_handler(_t: u32) -> windows::core::BOOL {
     std::process::exit(0);
 }
 
-pub fn run(args: &[String]) -> Result<(), String> {
-    run_with(args, None)
-}
-
 /// `edgewalker hid [--pair]`: standard Bluetooth HID mode, nothing runs on the Mac.
 pub fn run_hid(args: &[String]) -> Result<(), String> {
-    run_backend(args, None, true)
+    run_backend(args, None)
 }
 
 pub type SelfTest = (std::sync::Arc<std::sync::atomic::AtomicU64>, Box<dyn FnOnce() + Send>);
 
 pub fn run_with(args: &[String], selftest: Option<SelfTest>) -> Result<(), String> {
-    run_backend(args, selftest, false)
+    run_backend(args, selftest)
 }
 
-fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> Result<(), String> {
-    let mut address = None;
+fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String> {
     let mut paused = false;
     let mut pair = false;
     let mut pointer_mode_override: Option<edgewalker_core::hid::PointerMode> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--address" => {
-                let v = it.next().ok_or("--address needs a value")?;
-                address = Some(u64::from_str_radix(&v.replace(':', ""), 16).map_err(|_| "bad --address")?);
-            }
             "--paused" => paused = true,
-            "--pair" if hid_mode => pair = true,
-            "--pointer-mode" if hid_mode => {
+            "--pair" => pair = true,
+            "--pointer-mode" => {
                 let v = it.next().ok_or("--pointer-mode needs absolute | relative | absolute_only")?;
                 use edgewalker_core::hid::PointerMode as P;
                 pointer_mode_override = Some(match v.as_str() {
@@ -894,10 +809,9 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
     }));
 
     let (mut settings, path) = crate::config::load()?;
-    let identity = settings.identity();
     let cfg = settings.router_config()?;
     settings.save(&path)?;
-    log(format!("Edgewalker controller {} — identity {} — settings {}", edgewalker_core::APP_VERSION, fingerprint(&identity.public()), path.display()));
+    log(format!("Edgewalker {} — settings {}", edgewalker_core::APP_VERSION, path.display()));
     log(format!(
         "Mac position: {:?} · switch hotkey {} · emergency local hotkey {} · modifiers {:?}",
         settings.remote_edge, settings.switch_hotkey, settings.panic_hotkey, settings.modifier_preset
@@ -918,8 +832,8 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
         }
     }
     let (link, driver) = match selftest {
-        Some((counter, driver)) => (ble::spawn_simulated(post, counter), Some(driver)),
-        None if hid_mode => {
+        Some((counter, driver)) => (crate::link::spawn_simulated(post, counter), Some(driver)),
+        None => {
             if pair {
                 log("PAIRING MODE: on the Mac open System Settings › Bluetooth and connect to this PC (it appears under its Windows computer name)");
             } else if settings.hid_host.is_none() {
@@ -943,19 +857,6 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
                 None,
             )
         }
-        None => (
-            ble::spawn(
-                ble::LinkParams {
-                    identity,
-                    trusted: settings.trusted_key(),
-                    heartbeat: Duration::from_millis(250),
-                    motion_flush: Duration::from_millis(8),
-                    address,
-                },
-                post,
-            ),
-            None,
-        ),
     };
 
     let mut router = Router::new(cfg, screen_rect());
@@ -968,18 +869,13 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
             router,
             settings,
             link_out: link.out.clone(),
-            peer_trusted: false,
-            peer: None,
-            pending_pair: None,
             remote_accepting: false,
             link_info: None,
             last_status: String::new(),
-            last_rtt_ms: None,
             t0: Instant::now(),
             cursor_hidden: false,
             hook_suspect: 0,
             deferred: VecDeque::new(),
-            frames_lost: 0,
             unmapped_keys: 0,
             hook_calls: 0,
             hook_slow: 0,
@@ -1026,7 +922,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
         let nid = tray_data();
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
     }
-    let (lost, unmapped, calls, slow, max) = with_app(|a| (a.frames_lost, a.unmapped_keys, a.hook_calls, a.hook_slow, a.hook_max_us)).unwrap_or_default();
-    log(format!("exit: frames lost={lost} unmapped keys dropped={unmapped} hook calls={calls} slow(>5ms)={slow} max={:.2} ms", max as f64 / 1000.0));
+    let (unmapped, calls, slow, max) = with_app(|a| (a.unmapped_keys, a.hook_calls, a.hook_slow, a.hook_max_us)).unwrap_or_default();
+    log(format!("exit: unmapped keys dropped={unmapped} hook calls={calls} slow(>5ms)={slow} max={:.2} ms", max as f64 / 1000.0));
     Ok(())
 }

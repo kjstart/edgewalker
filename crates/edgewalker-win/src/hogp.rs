@@ -24,7 +24,7 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::*;
 use windows::Devices::Bluetooth::*;
 use windows::Foundation::TypedEventHandler;
 
-use crate::ble::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo};
+use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo};
 
 /// Log to stderr and append to %APPDATA%\Edgewalker\hid.log (no key
 /// contents are ever logged: only GATT events, counts and states).
@@ -471,22 +471,22 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                         p.host = Some(id.clone());
                     }
                     let dev = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
-                    let mut info = LinkInfo { name: dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default(), max_pdu: 0, ..Default::default() };
+                    let mut info = LinkInfo { name: dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default(), ..Default::default() };
+                    let mut params_request = String::new();
                     if let Some(d) = &dev {
-                        info.address = d.BluetoothAddress().unwrap_or(0);
-                        info.conn_params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
+                        params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
                             Ok(r) => format!("{:?}", r.Status().map(|s| s.0)),
                             Err(x) => format!("unsupported ({x})"),
                         };
                         info.conn_interval_ms = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
                     }
                     pace = Duration::from_secs_f64((info.conn_interval_ms.unwrap_or(10.0) / 1000.0).max(0.008));
-                    log(format!("Mac connected: {:?} interval={:?} ms → pointer reports every {:.1} ms; preferred-params request: {}", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0, info.conn_params_request));
+                    log(format!("Mac connected: {:?} interval={:?} ms → pointer reports every {:.1} ms; preferred-params request: {}", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0, params_request));
                     cur_interval_ms = info.conn_interval_ms;
                     connected = Some((id, dev));
                     while out_rx.try_recv().is_ok() {} // never replay stale input
                     let _ = model.set_accepting(true);
-                    ev(LinkEvent::Up { peer: [0; 32], sas: 0, trusted: true, os_bonded: true, info });
+                    ev(LinkEvent::Up { info });
                     ev(LinkEvent::Msg(Msg::Status { accepting: true, width: p.mac_width as u16, height: p.mac_height as u16 }));
                 }
                 (Some(_), None) => {
