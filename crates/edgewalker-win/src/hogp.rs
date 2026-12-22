@@ -332,6 +332,15 @@ pub static INTERVAL_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 /// than that filled the adapter.
 pub const MIN_REPORT_INTERVAL_MS: f64 = 15.0;
 
+/// When the keyboard hook last saw a key (for key-latency diagnostics).
+static KEY_HOOK_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn note_key_hook() {
+    if let Ok(mut g) = KEY_HOOK_AT.try_lock() {
+        *g = Some(Instant::now());
+    }
+}
+
 pub fn set_report_interval(ms: f64) {
     INTERVAL_BITS.store(ms.to_bits(), Ordering::Relaxed);
 }
@@ -402,8 +411,11 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // Safety bound only: the fixed report period below is what prevents a
     // backlog (completion only means "queued", measured: 116
     // sends/s completed fine while the Mac lagged 3 s behind).
-    const MAX_INFLIGHT: usize = 3;
-    let mut inflight: std::collections::VecDeque<(windows_future::IAsyncOperation<GattClientNotificationResult>, Instant)> = Default::default();
+    // Pointer reports wait while one is in flight, so a key report never
+    // queues behind more than one pointer report; keys are never held back.
+    const MAX_INFLIGHT: usize = 1;
+    let (mut st_keys, mut st_key_hook_sum, mut st_key_hook_max, mut st_key_done_sum, mut st_key_done_max, mut st_key_done_n) = (0u64, 0f64, 0f64, 0f64, 0f64, 0u64);
+    let mut inflight: std::collections::VecDeque<(windows_future::IAsyncOperation<GattClientNotificationResult>, Instant, bool)> = Default::default();
     // Adaptive pacing: pace = interval × factor; factor rises when
     // notifications take long to complete (link not draining), decays back.
     let mut pace_factor = 1.0f64;
@@ -427,7 +439,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         };
         *pubd.last[slot].lock().unwrap() = bytes.clone();
         match to_buffer(&bytes).and_then(|buf| c.NotifyValueForSubscribedClientAsync(&buf, client)) {
-            Ok(op) => inflight.push_back((op, Instant::now())),
+            Ok(op) => inflight.push_back((op, Instant::now(), matches!(r, Report::Keyboard(_)))),
             Err(_) => *errs += 1,
         }
     };
@@ -496,11 +508,16 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         // retire finished notifications
-        while let Some((op, sent_at)) = inflight.front() {
+        while let Some((op, sent_at, is_key)) = inflight.front() {
             match op.Status() {
                 Ok(windows_future::AsyncStatus::Started) => break,
                 Ok(windows_future::AsyncStatus::Completed) => {
                     let lat = sent_at.elapsed().as_secs_f64() * 1000.0;
+                    if *is_key {
+                        st_key_done_sum += lat;
+                        st_key_done_n += 1;
+                        st_key_done_max = st_key_done_max.max(lat);
+                    }
                     let now_done = Instant::now();
                     if let Some(prev) = last_done {
                         let gap = now_done.duration_since(prev);
@@ -590,7 +607,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // Fixed period while moving (no faster than one report per `pace`);
         // after an idle pause the first report goes out at once.
         let now_t = Instant::now();
-        if (dx != 0 || dy != 0) && now_t >= next_tick && inflight.len() < MAX_INFLIGHT {
+        if (dx != 0 || dy != 0) && now_t >= next_tick && inflight.iter().filter(|e| !e.2).count() < MAX_INFLIGHT {
             next_tick = if now_t.duration_since(next_tick) < pace { next_tick + pace } else { now_t + pace };
             todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
             dx = 0;
@@ -621,6 +638,14 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     if matches!(r, Report::MouseAbs(_)) || matches!(m, Msg::MouseMove { .. }) {
                         st_motion += 1;
                     }
+                    if matches!(r, Report::Keyboard(_)) {
+                        if let Some(t) = KEY_HOOK_AT.lock().ok().and_then(|g| *g) {
+                            let ms = t.elapsed().as_secs_f64() * 1000.0;
+                            st_keys += 1;
+                            st_key_hook_sum += ms;
+                            st_key_hook_max = st_key_hook_max.max(ms);
+                        }
+                    }
                     send(&r, client, &mut inflight, &mut notify_errors);
                 }
             }
@@ -640,6 +665,14 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     if st_done_n > 0 { st_done_gaps as f64 * 100.0 / st_done_n as f64 } else { 0.0 }, notify_errors
                 ));
             }
+            if st_keys > 0 {
+                log(format!(
+                    "keys: {} reports, hook->send avg {:.1} ms max {:.1} ms, key notify completion avg {:.1} ms max {:.1} ms",
+                    st_keys, st_key_hook_sum / st_keys as f64, st_key_hook_max,
+                    if st_key_done_n > 0 { st_key_done_sum / st_key_done_n as f64 } else { 0.0 }, st_key_done_max
+                ));
+            }
+            (st_keys, st_key_hook_sum, st_key_hook_max, st_key_done_sum, st_key_done_max, st_key_done_n) = (0, 0.0, 0.0, 0.0, 0.0, 0);
             stat_t = Instant::now();
             st_moves_in = 0;
             st_reports = 0;

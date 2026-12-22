@@ -300,6 +300,7 @@ unsafe fn keyboard_proc_inner(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
     if code == HC_ACTION as i32 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         if kb.dwExtraInfo != MAGIC {
+            crate::hogp::note_key_hook();
             let up = kb.flags.0 & LLKHF_UP.0 != 0;
             let swallow = match key_usage(kb) {
                 Some(usage) => route(Input::Key { usage, action: if up { KeyAction::Up } else { KeyAction::Down } }, true),
