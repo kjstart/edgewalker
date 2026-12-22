@@ -108,6 +108,19 @@
   }
   /* where the pointer crosses between two connected screens */
   .seam { position: absolute; background: #facc15; border-radius: 2px; pointer-events: none; z-index: 2; }
+  /* switched off (between two Macs): muted and dashed, the pointer stops */
+  .seam.cut { background: repeating-linear-gradient(to bottom, var(--text-2) 0 6px, transparent 6px 11px); opacity: .7; }
+  .seam.cut.h { background: repeating-linear-gradient(to right, var(--text-2) 0 6px, transparent 6px 11px); }
+  /* hover area around a Mac-to-Mac seam; drags start on the screen below */
+  .seam-hit { position: absolute; z-index: 6; cursor: grab; }
+  .seam-hit button {
+    all: unset; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    padding: 3px 10px; border-radius: 5px; border: 1px solid var(--stroke); background: var(--screen); color: var(--text);
+    font-size: 12px; white-space: nowrap; cursor: default; box-shadow: 0 4px 12px rgba(0, 0, 0, .18);
+    opacity: 0; pointer-events: none; transition: opacity .12s;
+  }
+  .seam-hit:hover button, .seam-hit button:focus-visible { opacity: 1; pointer-events: auto; }
+  .seam-hit button:hover { border-color: var(--indigo-soft); }
   .cursor {
     position: absolute; width: 26px; height: 26px; pointer-events: none; z-index: 5;
     filter: drop-shadow(0 2px 3px rgba(0,0,0,.25));
@@ -216,7 +229,7 @@
   <!-- Home -->
   <section id="home">
     <h1>Home</h1>
-    <p class="lede">The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a Mac to put it where it sits on your desk.</p>
+    <p class="lede">The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a Mac to put it where it sits on your desk. Point at the line between two Macs to stop the pointer crossing there.</p>
     <div class="stage" id="stage">
       <div class="ghost" id="ghost" hidden></div>
       <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 6.2-6.4 2.2-2.2 6.4z" fill="#facc15" stroke="#3730a3" stroke-width="1.8" stroke-linejoin="round"/></svg>
@@ -448,18 +461,36 @@ function snap(a, raw, others) {
   }
   return best;
 }
-// Shared stretches of edge between two connected screens.
+// Is the edge between Macs `a` and `b` switched off?
+const isCut = (a, b) => (S.seamCuts || []).some(([x, y]) => (x === a && y === b) || (x === b && y === a));
+// Shared stretches of edge between two connected screens, plus switched-off
+// ones between two Macs (shown even when a Mac is offline, to switch back on).
 function seams(sc) {
   const out = [];
   for (let i = 0; i < sc.length; i++) for (let j = i + 1; j < sc.length; j++) {
     const a = sc[i], b = sc[j];
-    if (!a.online || !b.online) continue;
+    const macs = !a.pc && !b.pc, cut = macs && isCut(a.id, b.id);
+    if (!cut && (!a.online || !b.online)) continue;
+    const pair = macs ? { a: a.id, b: b.id, cut } : {};
     for (const [p, q] of [[a, b], [b, a]]) {
-      if (Math.abs(p.x + p.w - q.x) < 1) { const lo = Math.max(p.y, q.y), hi = Math.min(p.y + p.h, q.y + q.h); if (hi - lo > 1) out.push({ x: q.x, y: lo, w: 0, h: hi - lo }); }
-      if (Math.abs(p.y + p.h - q.y) < 1) { const lo = Math.max(p.x, q.x), hi = Math.min(p.x + p.w, q.x + q.w); if (hi - lo > 1) out.push({ x: lo, y: q.y, w: hi - lo, h: 0 }); }
+      if (Math.abs(p.x + p.w - q.x) < 1) { const lo = Math.max(p.y, q.y), hi = Math.min(p.y + p.h, q.y + q.h); if (hi - lo > 1) out.push({ x: q.x, y: lo, w: 0, h: hi - lo, ...pair }); }
+      if (Math.abs(p.y + p.h - q.y) < 1) { const lo = Math.max(p.x, q.x), hi = Math.min(p.x + p.w, q.x + q.w); if (hi - lo > 1) out.push({ x: lo, y: q.y, w: hi - lo, h: 0, ...pair }); }
     }
   }
   return out;
+}
+// Switch a Mac-to-Mac edge off or back on; keeps focus on its control.
+function setSeam(a, b, on) {
+  S.seamCuts = (S.seamCuts || []).filter(([x, y]) => !((x === a && y === b) || (x === b && y === a)));
+  if (!on) S.seamCuts.push([a, b]);
+  send("seam", { value: { a, b, on } });
+  layout();
+}
+// A press on a seam's hover area (not its button) drags the screen below.
+function seamPress(e) {
+  if (e.target !== e.currentTarget) return;
+  const under = document.elementsFromPoint(e.clientX, e.clientY).find(el => el.classList.contains("scr") && el.dataset.id);
+  if (under) startDrag(e, under);
 }
 function layout() {
   if (!S || !S.pc) return;
@@ -486,13 +517,30 @@ function layout() {
     el.setAttribute("aria-label", r.pc ? `${r.name}, this PC` : `${r.name}, ${r.online ? "connected" : "not connected"}. Arrow keys move it.`);
     setBox(el, r);
   }
-  st.querySelectorAll(".seam").forEach(e => e.remove());
+  const focused = document.activeElement?.closest?.(".seam-hit")?.dataset.pair; // redrawn below: keep focus
+  st.querySelectorAll(".seam, .seam-hit").forEach(e => e.remove());
   if (!drag) for (const m of seams(sc)) {
+    const box = (el, t) => { // along the shared edge, `t` px thick, centred on it
+      el.style.left = px(m.x * view.k + view.ox - (m.w ? 0 : t / 2)); el.style.top = px(m.y * view.k + view.oy - (m.h ? 0 : t / 2));
+      el.style.width = px(m.w ? m.w * view.k : t); el.style.height = px(m.h ? m.h * view.k : t);
+    };
     const e = document.createElement("div");
-    e.className = "seam";
-    e.style.left = px(m.x * view.k + view.ox - (m.w ? 0 : 2)); e.style.top = px(m.y * view.k + view.oy - (m.h ? 0 : 2));
-    e.style.width = px(m.w ? m.w * view.k : 4); e.style.height = px(m.h ? m.h * view.k : 4);
+    e.className = "seam" + (m.cut ? " cut" : "") + (m.w ? " h" : "");
+    box(e, 4);
     st.insertBefore(e, $("ghost"));
+    if (!m.a) continue; // edges with this PC are not switchable
+    const hit = document.createElement("div");
+    hit.className = "seam-hit";
+    hit.dataset.pair = [m.a, m.b].sort().join("|");
+    const label = m.cut ? "Let the pointer cross here" : "Stop the pointer crossing here";
+    hit.innerHTML = `<button type="button" aria-label="${label}">${label}</button>`;
+    const btn = hit.firstChild;
+    btn.addEventListener("pointerdown", ev => ev.stopPropagation());
+    btn.onclick = () => setSeam(m.a, m.b, m.cut);
+    hit.addEventListener("pointerdown", seamPress);
+    box(hit, 16);
+    st.insertBefore(hit, $("ghost"));
+    if (hit.dataset.pair === focused) btn.focus();
   }
   const act = (S.macs || []).find(m => m.active);
   const on = S.target === "remote" && act ? sc.find(r => r.key === act.id) : sc[0];
@@ -505,9 +553,9 @@ function layout() {
 window.addEventListener("resize", layout);
 
 function others(id) { return screens().filter(r => r.key !== id); }
-function startDrag(e) {
+function startDrag(e, el = e.currentTarget) {
   if (e.button !== 0) return;
-  const el = e.currentTarget, id = el.dataset.id;
+  const id = el.dataset.id;
   const r = screens().find(x => x.key === id);
   if (!r) return;
   const sr = $("stage").getBoundingClientRect();

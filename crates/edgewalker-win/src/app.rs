@@ -671,6 +671,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
                     "active": h.is_some_and(|h| h.active),
                 })
             }).collect::<Vec<_>>(),
+            "seamCuts": s.seam_cuts,
             "pairedCount": s.hosts().len(),
             "pairing": crate::hogp::PAIRING.load(Ordering::SeqCst),
             "edge": format!("{:?}", s.remote_edge),
@@ -789,6 +790,29 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
                 }
             });
             rebuild_router();
+        }
+        ("seam", _) => {
+            // Switch the edge between two touching Macs off or on:
+            // `{cmd: "seam", value: {a, b, on}}` (device ids, never this PC).
+            let v = value.and_then(|v| Some((v.get("a")?.as_str()?.to_string(), v.get("b")?.as_str()?.to_string(), v.get("on")?.as_bool()?)));
+            let Some((x, y, on)) = v else { return };
+            let ok = with_app(|a| {
+                let hosts = a.settings.hosts();
+                let l = a.router.layout();
+                let touching = match (l.index_of(&x), l.index_of(&y)) {
+                    (Some(i), Some(j)) => l.touching(i, j),
+                    _ => false,
+                };
+                if x == y || !hosts.contains(&x) || !hosts.contains(&y) || (!on && !touching) {
+                    return false;
+                }
+                a.settings.set_seam(&x, &y, on);
+                log(&format!("edge between two Macs switched {}", if on { "on" } else { "off" }));
+                true
+            });
+            if ok == Some(true) {
+                rebuild_router();
+            }
         }
         ("forgetHost", Some(id)) => {
             crate::hogp::host_cmd(crate::hogp::HostCmd::Forget(id.to_string()));
@@ -956,6 +980,9 @@ fn make_router(settings: &mut Settings, hosts: &[crate::link::HostState]) -> Res
     let sr = screen_rect();
     let pc = pc_size_scaled();
     settings.migrate_layout(((sr.right - sr.left) as f64, (sr.bottom - sr.top) as f64), pc);
+    // Every layout change comes through here: switched-off edges between
+    // Macs that no longer touch are dropped (callers save the settings).
+    settings.prune_seams(pc.0, pc.1);
     let mut cfg = settings.router_config_for(pc.0, pc.1)?;
     crate::hogp::set_host_params(host_params_of(settings));
     settings.fix_layout(&cfg.layout);
