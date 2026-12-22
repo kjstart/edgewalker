@@ -49,7 +49,7 @@ const ID_SWAP: usize = 120;
 const ID_SETTINGS: usize = 130;
 /// Mac pointer speed presets (standard HID mode): ID_SPEED + index.
 const ID_SPEED: usize = 140;
-const SPEEDS: [f64; 6] = [0.2, 0.3, 0.4, 0.5, 0.7, 1.0];
+const SPEEDS: [f64; 10] = [0.2, 0.25, 0.3, 0.325, 0.35, 0.375, 0.4, 0.5, 0.7, 1.0];
 const ID_FORGET: usize = 131;
 const ID_QUIT: usize = 199;
 
@@ -883,6 +883,14 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
             let _ = PostMessageW(Some(HWND(HWND_MAIN.load(Ordering::Relaxed) as *mut _)), WM_APP_LINK, WPARAM(0), LPARAM(0));
         }
     };
+    // A --pointer-mode override is remembered: the Mac caches the report
+    // map, so the next start must publish the same layout.
+    if let Some(m) = pointer_mode_override {
+        if settings.pointer_mode != m {
+            settings.pointer_mode = m;
+            settings.save(&path)?;
+        }
+    }
     let (link, driver) = match selftest {
         Some((counter, driver)) => (ble::spawn_simulated(post, counter), Some(driver)),
         None if hid_mode => {
@@ -897,7 +905,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>, hid_mode: bool) -> R
                         mac_width: settings.mac_width,
                         mac_height: settings.mac_height,
                         pointer_scale: settings.pointer_scale,
-                        pointer_mode: pointer_mode_override.unwrap_or(settings.pointer_mode),
+                        pointer_mode: settings.pointer_mode,
                         invert_wheel: settings.invert_wheel,
                         host: if pair { None } else { settings.hid_host.clone() },
                         pairing: pair,

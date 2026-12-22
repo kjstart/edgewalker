@@ -69,7 +69,7 @@ impl Default for Settings {
             trusted_peer: None,
             mac_width: 1512,
             mac_height: 982,
-            pointer_mode: crate::hid::PointerMode::Absolute,
+            pointer_mode: crate::hid::PointerMode::AbsoluteOnly,
             hid_host: None,
         }
     }
