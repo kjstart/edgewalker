@@ -33,6 +33,7 @@ const MAGIC: usize = 0x5548_4944;
 const WM_APP_LINK: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
 const WM_APP_DEFERRED: u32 = WM_APP + 3;
+const WM_APP_GUIDE: u32 = WM_APP + 5;
 const TIMER_WATCHDOG: usize = 1;
 const WTS_SESSION_LOCK: u32 = 7;
 const PBT_APMSUSPEND: u32 = 4;
@@ -52,6 +53,8 @@ const SPEEDS: [f64; 10] = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 1.0]
 const ID_INTERVAL: usize = 160;
 const INTERVALS: [f64; 5] = [15.5, 16.0, 16.5, 17.0, 18.0];
 const ID_FORGET: usize = 131;
+const ID_PAIR: usize = 132;
+const ID_LOG: usize = 133;
 const ID_ABOUT: usize = 198;
 const ID_QUIT: usize = 199;
 
@@ -96,7 +99,7 @@ fn now_ms() -> u64 {
 }
 
 fn log(s: impl AsRef<str>) {
-    eprintln!("[edgewalker] {}", s.as_ref());
+    crate::logfile::write("app", s.as_ref());
 }
 
 // ---------------------------------------------------------------- cursor
@@ -510,8 +513,12 @@ fn show_menu() {
             INTERVALS.iter().enumerate().map(|(i, v)| (ID_INTERVAL + i, format!("{v} ms"), (interval - v).abs() < 1e-6)).collect(),
         );
         add(0, "", MF_SEPARATOR);
-        add(ID_SETTINGS, "Open settings file (hotkeys)…", MF_STRING);
+        let pairing = crate::hogp::PAIRING.load(Ordering::SeqCst);
+        add(ID_PAIR, if pairing { "Pairing… (connect from the Mac)" } else if paired { "Pair a different Mac…" } else { "Pair a Mac…" }, MF_STRING | if pairing { MF_GRAYED } else { MF_ENABLED });
         add(ID_FORGET, "Forget paired Mac", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
+        add(0, "", MF_SEPARATOR);
+        add(ID_SETTINGS, "Open settings file…", MF_STRING);
+        add(ID_LOG, "Open log file", MF_STRING);
         add(ID_ABOUT, "About Edgewalker…", MF_STRING);
         add(ID_QUIT, "Quit", MF_STRING);
         let mut pt = POINT::default();
@@ -519,6 +526,55 @@ fn show_menu() {
         let _ = SetForegroundWindow(hwnd());
         let _ = TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd(), None);
         let _ = DestroyMenu(m);
+    }
+}
+
+fn forget_mac() {
+    crate::hogp::PAIRING.store(false, Ordering::SeqCst);
+    crate::hogp::FORGET.store(true, Ordering::SeqCst);
+    with_app(|a| {
+        a.settings.hid_host = None;
+        save_settings(a);
+    });
+    log("paired Mac forgotten");
+    update_tray();
+}
+
+/// Open the pairing window and explain what to do on the Mac.
+fn start_pairing() {
+    crate::hogp::PAIRING.store(true, Ordering::SeqCst);
+    log("pairing: waiting for a Mac to connect");
+    update_tray();
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "this PC".into());
+    let text = wide(&format!(
+        "Pair your Mac with this PC\n\n\
+1. On the Mac open System Settings › Bluetooth.\n\
+2. Under Nearby Devices find \"{name}\" with a Bluetooth icon and a Connect button, and click Connect.\n\
+   • Do NOT use the entry with a monitor icon (that pairs this PC as an audio device).\n\
+   • Entries showing Disconnect are not this one.\n\
+3. If the Mac opens Keyboard Setup Assistant, close it.\n\n\
+A notification appears here when the Mac is paired. Keep this window or not — pairing stays on until a Mac connects."
+    ));
+    unsafe {
+        MessageBoxW(Some(hwnd()), PCWSTR(text.as_ptr()), w!("Edgewalker — pair a Mac"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
+}
+
+/// Tray balloon notification.
+fn notify(title: &str, body: &str) {
+    unsafe {
+        let mut nid = tray_data();
+        nid.uFlags = NIF_INFO;
+        let t = wide(title);
+        let b = wide(body);
+        for (d, s) in nid.szInfoTitle.iter_mut().zip(t.iter().take(63)) {
+            *d = *s;
+        }
+        for (d, s) in nid.szInfo.iter_mut().zip(b.iter().take(255)) {
+            *d = *s;
+        }
+        nid.dwInfoFlags = NIIF_INFO;
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -614,13 +670,29 @@ fn on_command(id: usize) {
             log("settings file opened: pointer_scale and hid_report_interval_ms apply when saved; other fields after a restart");
         }
         ID_FORGET => {
-            // Takes effect at the next start: then only `--pair` accepts a Mac.
-            with_app(|a| {
-                a.settings.hid_host = None;
-                save_settings(a);
-            });
-            log("paired Mac forgotten; also Forget This Device on the Mac, then run `edgewalker hid --pair`");
-            update_tray();
+            let q = wide("Forget the paired Mac?\n\nThis PC stops sending it keyboard and mouse input now. Also remove this PC on the Mac: System Settings › Bluetooth › (i) › Forget This Device.");
+            let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(q.as_ptr()), w!("Edgewalker"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
+            if r == IDYES {
+                forget_mac();
+            }
+        }
+        ID_PAIR => {
+            let paired = with_app(|a| a.settings.hid_host.is_some()).unwrap_or(false);
+            if paired {
+                let q = wide("Pair a different Mac?\n\nThe current Mac is forgotten first. On that Mac, also remove this PC (System Settings › Bluetooth › (i) › Forget This Device), or it may connect again.");
+                let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(q.as_ptr()), w!("Edgewalker"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
+                if r != IDYES {
+                    return;
+                }
+                forget_mac();
+            }
+            start_pairing();
+        }
+        ID_LOG => {
+            let p = wide(&crate::logfile::path().to_string_lossy());
+            unsafe {
+                ShellExecuteW(None, w!("open"), w!("notepad.exe"), PCWSTR(p.as_ptr()), None, SW_SHOWNORMAL);
+            }
         }
         ID_ABOUT => show_about(),
         ID_QUIT => unsafe { PostQuitMessage(0) },
@@ -674,9 +746,12 @@ fn on_link_event(ev: LinkEvent) {
                 a.settings.save(&crate::config::path())
             });
             match r {
-                Some(Ok(())) => crate::hogp::hlog("Mac remembered (hid_host saved); later start without --pair"),
-                Some(Err(e)) => crate::hogp::hlog(&format!("saving hid_host FAILED: {e}")),
-                None => crate::hogp::hlog("saving hid_host FAILED: app state unavailable"),
+                Some(Ok(())) => {
+                    log("Mac paired and remembered");
+                    notify("Mac paired", "Move the pointer past the screen edge to control the Mac.");
+                }
+                Some(Err(e)) => log(format!("saving the paired Mac FAILED: {e}")),
+                None => log("saving the paired Mac FAILED: app state unavailable"),
             }
         }
         LinkEvent::Down(e) => {
@@ -708,6 +783,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     None => break,
                 }
             }
+            LRESULT(0)
+        }
+        WM_APP_GUIDE => {
+            start_pairing();
             LRESULT(0)
         }
         WM_APP_DEFERRED => {
@@ -856,6 +935,7 @@ pub fn run_with(args: &[String], selftest: Option<SelfTest>) -> Result<(), Strin
 fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String> {
     let mut paused = false;
     let mut pair = false;
+    let mut show_guide = false;
     let mut pointer_mode_override: Option<edgewalker_core::hid::PointerMode> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -913,11 +993,12 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
     let (link, driver) = match selftest {
         Some((counter, driver)) => (crate::link::spawn_simulated(post, counter), Some(driver)),
         None => {
-            if pair {
-                log("PAIRING MODE: on the Mac open System Settings › Bluetooth and connect to this PC (it appears under its Windows computer name)");
-            } else if settings.hid_host.is_none() {
-                return Err("no Mac paired yet: run `edgewalker hid --pair` first".into());
+            // First run (no Mac yet) or --pair: open the pairing window and
+            // show the guide once the tray exists.
+            if settings.hid_host.is_none() {
+                pair = true;
             }
+            show_guide = pair;
             (
                 crate::hogp::spawn(
                     crate::hogp::HogpParams {
@@ -978,7 +1059,12 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
     }
     install_hooks()?;
     update_tray();
-    log("running — right-click the tray icon for options; Ctrl+C to quit");
+    log("running — right-click the tray icon for options");
+    if show_guide {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd()), WM_APP_GUIDE, WPARAM(0), LPARAM(0));
+        }
+    }
     if let Some(d) = driver {
         std::thread::spawn(d);
     }

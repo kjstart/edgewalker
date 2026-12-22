@@ -1,4 +1,6 @@
-//! Edgewalker for Windows: presents this PC to a Mac as a standard
+#![cfg_attr(windows, windows_subsystem = "windows")]
+//! Edgewalker for Windows (a tray app; diagnostics subcommands print to
+//! the terminal they are started from): presents this PC to a Mac as a standard
 //! Bluetooth LE keyboard + mouse (HID over GATT) and shares its input.
 
 #[cfg(windows)]
@@ -10,26 +12,54 @@ mod hogp;
 #[cfg(windows)]
 mod link;
 #[cfg(windows)]
+mod logfile;
+#[cfg(windows)]
 mod selftest;
 
 #[cfg(windows)]
 fn main() {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = args.first().map(String::as_str).unwrap_or("help");
+    // Started from a terminal with arguments: print there.
+    if !args.is_empty() {
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+    }
+    let cmd = args.first().map(String::as_str).unwrap_or("hid");
+    let gui = matches!(cmd, "hid");
+    if gui {
+        // One instance per user session.
+        let _m = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\Edgewalker.Running")) };
+        if unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
+            unsafe {
+                MessageBoxW(None, w!("Edgewalker is already running. Use its icon in the notification area."), w!("Edgewalker"), MB_OK | MB_ICONINFORMATION);
+            }
+            return;
+        }
+        std::mem::forget(_m);
+    }
     let r = match cmd {
-        "hid" => app::run_hid(&args[1..]),
+        "hid" => app::run_hid(args.get(1..).unwrap_or(&[])),
         "hid-publish-test" => hogp::publish_test(8),
         "selftest" => selftest::run(&args[1..]),
         _ => {
             eprintln!(
-                "Edgewalker {}\n\nusage:\n  edgewalker hid [--pair] [--pointer-mode absolute_only|absolute|relative]\n                                   act as a Bluetooth keyboard + mouse for the Mac\n  edgewalker hid-publish-test    publish the HID service for 8 s, no input\n  edgewalker selftest [--loops N] moves the real cursor; hands off the PC\n  edgewalker-probe                       Bluetooth adapter capability probe",
-                edgewalker_core::APP_VERSION
+                "Edgewalker {}\n\nStart without arguments for the tray app.\n\ndiagnostics:\n  edgewalker hid [--pair] [--pointer-mode absolute_only|absolute|relative]\n  edgewalker hid-publish-test    publish the HID service for 8 s, no input\n  edgewalker selftest [--loops N] moves the real cursor; hands off the PC\n  edgewalker-probe                       Bluetooth adapter capability probe\n\nlog: {}",
+                edgewalker_core::APP_VERSION,
+                logfile::path().display()
             );
             Ok(())
         }
     };
     if let Err(e) = r {
-        eprintln!("error: {e}");
+        logfile::write("app", &format!("error: {e}"));
+        if gui {
+            unsafe {
+                MessageBoxW(None, &HSTRING::from(format!("Edgewalker could not start:\n\n{e}\n\nIs Bluetooth on?")), w!("Edgewalker"), MB_OK | MB_ICONERROR);
+            }
+        }
         std::process::exit(1);
     }
 }

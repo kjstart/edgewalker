@@ -26,19 +26,15 @@ use windows::Foundation::TypedEventHandler;
 
 use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo};
 
-/// Log to stderr and append to %APPDATA%\Edgewalker\hid.log (no key
-/// contents are ever logged: only GATT events, counts and states).
+/// Log to the app log file (no key contents, only counts and timings).
 pub fn hlog(s: &str) {
-    use std::io::Write;
-    let line = format!("{:?} [hid] {s}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
-    eprintln!("{line}");
-    if let Ok(dir) = std::env::var("APPDATA") {
-        let path = std::path::Path::new(&dir).join("Edgewalker").join("hid.log");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{line}");
-        }
-    }
+    crate::logfile::write("hid", s);
 }
+
+/// Pairing window: while set, the first host that subscribes is remembered.
+pub static PAIRING: AtomicBool = AtomicBool::new(false);
+/// Set by the tray to drop the paired Mac now (the link thread clears it).
+pub static FORGET: AtomicBool = AtomicBool::new(false);
 
 fn who(s: windows::core::Result<GattSession>) -> String {
     s.and_then(|s| s.DeviceId()).and_then(|d| d.Id()).map(|i| i.to_string()).unwrap_or_else(|_| "?".into())
@@ -379,6 +375,9 @@ pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) 
 
 fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: Ev, log: &dyn Fn(String)) -> Result<(), String> {
     let dirty = Arc::new(AtomicBool::new(true));
+    if p.pairing {
+        PAIRING.store(true, Ordering::SeqCst);
+    }
     let pubd = publish(&p, dirty.clone(), log)?;
     // 1 ms timer resolution so the pointer cadence below is even.
     unsafe {
@@ -390,6 +389,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut hid = HidState::new(p.pointer_mode, bounds, p.invert_wheel);
     let t0 = Instant::now();
     let mut connected: Option<(String, Option<BluetoothLEDevice>)> = None;
+    let mut last_pair_check = Instant::now();
+    let mut warned_unpaired = false;
     let mut pace = Duration::from_millis(10);
     let (mut dx, mut dy) = (0i32, 0i32);
     let mut last_pointer = (bounds.w / 2.0, bounds.h / 2.0);
@@ -453,6 +454,24 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
+        // ---- tray commands
+        if FORGET.swap(false, Ordering::SeqCst) {
+            p.host = None;
+            if connected.take().is_some() {
+                clients = None;
+                let _ = model.on_link_down();
+                let _ = model.set_accepting(false);
+                hid.release_all();
+                ev(LinkEvent::Down("paired Mac forgotten".into()));
+            }
+            log("paired Mac forgotten".into());
+            dirty.store(true, Ordering::SeqCst);
+        }
+        if PAIRING.load(Ordering::SeqCst) && p.host.is_none() && connected.is_none() && last_pair_check.elapsed() >= Duration::from_secs(1) {
+            // re-evaluate hosts that subscribed before pairing was switched on
+            last_pair_check = Instant::now();
+            dirty.store(true, Ordering::SeqCst);
+        }
         // ---- connection / subscription state
         if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
             clients = None;
@@ -467,11 +486,15 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             match (&connected, now) {
                 (None, Some((_, id))) => {
                     if p.host.is_none() {
-                        if !p.pairing {
-                            log("a host subscribed but no Mac is paired; run with --pair to pair".into());
+                        if !PAIRING.load(Ordering::SeqCst) {
+                            if !warned_unpaired {
+                                log("a host subscribed but pairing is off; use the tray: Pair a Mac…".into());
+                                warned_unpaired = true;
+                            }
                             continue;
                         }
                         log(format!("remembering paired Mac {id}"));
+                        PAIRING.store(false, Ordering::SeqCst);
                         ev(LinkEvent::HidPaired(id.clone()));
                         p.host = Some(id.clone());
                     }
