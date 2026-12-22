@@ -387,6 +387,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // notifications take long to complete (link not draining), decays back.
     let mut pace_factor = 1.0f64;
     let (mut st_lat_sum, mut st_lat_n, mut st_lat_max) = (0f64, 0u64, 0f64);
+    // Gaps between consecutive completions while moving (each completion
+    // marks a connection event that carried a report).
+    let mut last_done: Option<Instant> = None;
+    let (mut st_done_n, mut st_done_gaps) = (0u64, 0u64);
     let mut clients: Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> = None;
     let mut scale_bits = p.pointer_scale.to_bits();
     SCALE_BITS.store(scale_bits, Ordering::Relaxed);
@@ -476,6 +480,17 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 Ok(windows_future::AsyncStatus::Started) => break,
                 Ok(windows_future::AsyncStatus::Completed) => {
                     let lat = sent_at.elapsed().as_secs_f64() * 1000.0;
+                    let now_done = Instant::now();
+                    if let Some(prev) = last_done {
+                        let gap = now_done.duration_since(prev);
+                        if gap < Duration::from_millis(200) {
+                            st_done_n += 1;
+                            if gap > Duration::from_millis(25) {
+                                st_done_gaps += 1;
+                            }
+                        }
+                    }
+                    last_done = Some(now_done);
                     st_lat_sum += lat;
                     st_lat_n += 1;
                     st_lat_max = st_lat_max.max(lat);
@@ -551,11 +566,13 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // Cadence locked to the radio: a notification completes when its
         // connection event has carried it (measured 4-8 ms), so sending the
         // freshest motion right after the previous one completed puts exactly
-        // one report in every connection event. A floor of 0.8 x interval
-        // keeps it from outrunning the link if completions ever come early.
+        // one report in every connection event. The floor (0.3 x interval)
+        // only guards against completions that come early; a longer floor
+        // made 1 in 3 reports miss the next event (Mac browser measurement
+        // 34 % of frame gaps > 25 ms vs 1 % for a direct mouse).
         let tick_due = Instant::now() >= next_tick;
         if (dx != 0 || dy != 0) && tick_due && inflight.len() < MAX_INFLIGHT {
-            next_tick = Instant::now() + pace.mul_f64(0.8);
+            next_tick = Instant::now() + pace.mul_f64(0.3);
             todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
             dx = 0;
             dy = 0;
@@ -598,9 +615,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             let secs = stat_t.elapsed().as_secs_f64();
             if st_moves_in > 0 {
                 log(format!(
-                    "rate: hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms, inflight max {}, notify completion avg {:.1} ms max {:.1} ms, notify errors {}",
+                    "rate: hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms, inflight max {}, notify completion avg {:.1} ms max {:.1} ms, completion gaps >25ms {:.0}%, notify errors {}",
                     st_moves_in as f64 / secs, st_motion as f64 / secs, st_reports as f64 / secs, pace.as_secs_f64() * 1000.0, st_inflight_max,
-                    if st_lat_n > 0 { st_lat_sum / st_lat_n as f64 } else { 0.0 }, st_lat_max, notify_errors
+                    if st_lat_n > 0 { st_lat_sum / st_lat_n as f64 } else { 0.0 }, st_lat_max,
+                    if st_done_n > 0 { st_done_gaps as f64 * 100.0 / st_done_n as f64 } else { 0.0 }, notify_errors
                 ));
             }
             stat_t = Instant::now();
@@ -611,6 +629,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             st_lat_sum = 0.0;
             st_lat_n = 0;
             st_lat_max = 0.0;
+            st_done_n = 0;
+            st_done_gaps = 0;
         }
         if notify_errors > 0 && notify_errors % 100 == 1 {
             log(format!("notify failures so far: {notify_errors}"));
