@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use edgewalker_core::hid::{self, HidState, PointerMode, Report};
+use edgewalker_core::layout::{Layout, PC};
 use edgewalker_core::protocol::Msg;
 use edgewalker_core::receiver::{Bounds, Receiver, ReceiverConfig};
 use windows::core::{Ref, GUID, HSTRING};
@@ -38,12 +39,24 @@ pub static FORGET: AtomicBool = AtomicBool::new(false);
 /// Requests from the UI about paired Macs.
 #[derive(Debug, Clone)]
 pub enum HostCmd {
-    /// Make the next connected paired Mac the active one.
-    Next,
-    /// Make this Mac the active one (if connected).
-    Activate(String),
     /// Stop sending to this Mac and forget it.
     Forget(String),
+}
+
+/// The screen arrangement the router uses: `Msg::Enter { screen }` names a
+/// screen in it, and it says where the pointer may leave each Mac.
+pub static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
+
+pub fn set_layout(l: Layout) {
+    if let Ok(mut g) = LAYOUT.lock() {
+        *g = Some(l);
+    }
+}
+
+/// Where the pointer may leave screen `i`: edges shared with this PC or
+/// with a connected Mac.
+fn exits_for(l: &Layout, i: usize, online: &[String]) -> Vec<(edgewalker_core::protocol::Edge, f64, f64)> {
+    l.exits(i, |j| j == PC || l.screens[j].id.as_ref().is_some_and(|id| online.contains(id)))
 }
 pub static HOST_CMDS: Mutex<Vec<HostCmd>> = Mutex::new(Vec::new());
 
@@ -415,9 +428,14 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut model = Receiver::new(ReceiverConfig { scale: p.pointer_scale, ..ReceiverConfig::default() }, bounds);
     let mut hid = HidState::new(p.pointer_mode, bounds, p.invert_wheel);
     let t0 = Instant::now();
+    // The Mac that gets the reports now (the router's `Enter` picks it).
     let mut connected: Option<(String, Option<BluetoothLEDevice>)> = None;
-    // Which paired Mac to make active next (after a "next Mac" request).
-    let mut preferred: Option<String> = None;
+    // Connected paired Macs: device handle and connection interval (ms).
+    let mut devs: std::collections::HashMap<String, (Option<BluetoothLEDevice>, Option<f64>)> = Default::default();
+    // At least one paired Mac connected (what the router sees as "the link").
+    let mut link_up = false;
+    // Last pointer position on each Mac (a hotkey switch resumes there).
+    let mut pointers: std::collections::HashMap<String, (f64, f64)> = Default::default();
     let mut names: std::collections::HashMap<String, String> = Default::default();
     let mut last_online: Vec<String> = Vec::new();
     let mut last_snapshot: Vec<(bool, bool)> = vec![(true, true)]; // forces the first report
@@ -489,12 +507,13 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // ---- tray commands
         if FORGET.swap(false, Ordering::SeqCst) {
             p.hosts.clear();
-            preferred = None;
-            if connected.take().is_some() {
-                clients = None;
-                let _ = model.on_link_down();
-                let _ = model.set_accepting(false);
-                hid.release_all();
+            devs.clear();
+            connected = None;
+            clients = None;
+            let _ = model.on_link_down();
+            let _ = model.set_accepting(false);
+            hid.release_all();
+            if std::mem::take(&mut link_up) {
                 ev(LinkEvent::Down("paired Macs forgotten".into()));
             }
             log("all paired Macs forgotten".into());
@@ -507,48 +526,20 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         }
         let cmds: Vec<HostCmd> = HOST_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for cmd in cmds {
-            let online: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode)).cloned().collect();
-            let cur = connected.as_ref().map(|(id, _)| id.clone());
-            let target = match &cmd {
-                HostCmd::Next => match cur.as_ref().and_then(|c| online.iter().position(|h| h == c)) {
-                    Some(i) => online.get((i + 1) % online.len()).cloned(),
-                    None => online.first().cloned(),
-                },
-                HostCmd::Activate(id) => online.iter().find(|h| *h == id).cloned(),
+            match &cmd {
                 HostCmd::Forget(id) => {
                     p.hosts.retain(|h| h != id);
-                    if preferred.as_ref() == Some(id) {
-                        preferred = None;
-                    }
+                    devs.remove(id);
                     log(format!("forgot paired Mac {}", names.get(id).cloned().unwrap_or_else(|| id.clone())));
-                    if cur.as_ref() == Some(id) {
+                    if connected.as_ref().is_some_and(|(c, _)| c == id) {
                         connected = None;
                         clients = None;
                         hid.release_all();
                         let _ = model.on_link_down();
-                        let _ = model.set_accepting(false);
-                        ev(LinkEvent::Down("Mac forgotten".into()));
                     }
                     last_online.clear(); // report the new list
                     dirty.store(true, Ordering::SeqCst);
-                    continue;
                 }
-            };
-            match target {
-                Some(n) if Some(&n) != cur.as_ref() => {
-                    log(format!("active Mac -> {}", names.get(&n).cloned().unwrap_or_else(|| n.clone())));
-                    if connected.take().is_some() {
-                        clients = None;
-                        hid.release_all();
-                        let _ = model.on_link_down();
-                        let _ = model.set_accepting(false);
-                        ev(LinkEvent::Down("switching to another Mac".into()));
-                    }
-                    preferred = Some(n);
-                    last_online.clear();
-                    dirty.store(true, Ordering::SeqCst);
-                }
-                _ => log(format!("{cmd:?}: no other paired Mac connected ({} online)", online.len())),
             }
         }
         // ---- connection / subscription state
@@ -561,7 +552,6 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     log(format!("remembering paired Mac {id} ({} paired now)", p.hosts.len() + 1));
                     PAIRING.store(false, Ordering::SeqCst);
                     p.hosts.push(id.clone());
-                    preferred = Some(id.clone());
                     ev(LinkEvent::HidPaired(id));
                 }
             }
@@ -576,11 +566,29 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             }
             // Which paired Macs are connected now (multi-Mac diagnostics).
             let online: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode)).cloned().collect();
+            devs.retain(|id, _| online.contains(id));
             for id in &online {
-                if !names.contains_key(id) {
-                    let n = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok()).and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
-                    names.insert(id.clone(), if n.is_empty() { id.clone() } else { n });
+                if devs.contains_key(id) {
+                    continue;
                 }
+                // Newly connected: fetch the device once (name, link parameters).
+                let dev = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
+                let n = dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
+                names.insert(id.clone(), if n.is_empty() { id.clone() } else { n });
+                let mut params_request = String::new();
+                let mut iv = None;
+                if let Some(d) = &dev {
+                    params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
+                        // Request once and let it go, as up to 0.5.0. 0.5.1 held the
+                        // request and re-sent it every 5 s while the Mac kept
+                        // peripheral latency 22: the Mac stopped moving the pointer.
+                        Ok(r) => format!("{:?}", r.Status().map(|s| s.0)),
+                        Err(x) => format!("unsupported ({x})"),
+                    };
+                    iv = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
+                }
+                log(format!("Mac connected: {:?} interval={:?} ms; preferred-params request: {}", names.get(id), iv, params_request));
+                devs.insert(id.clone(), (dev, iv));
             }
             let changed = online != last_online;
             if changed {
@@ -588,40 +596,36 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 log(format!("paired Macs connected: {}/{} {:?}; advertising {:?}", online.len(), p.hosts.len(), list, pubd._hid.AdvertisementStatus().ok()));
                 last_online = online.clone();
             }
-            let cur_ok = connected.as_ref().is_some_and(|(id, _)| online.contains(id));
-            if connected.is_some() && !cur_ok {
+            if connected.as_ref().is_some_and(|(id, _)| !online.contains(id)) {
+                // The Mac with the pointer dropped; the router learns it from
+                // the host list below and takes the input back.
                 connected = None;
                 let _ = model.on_link_down();
-                let _ = model.set_accepting(false);
                 hid.release_all();
-                ev(LinkEvent::Down("Mac disconnected or unsubscribed".into()));
+                log("the Mac with the pointer disconnected".into());
             }
-            if connected.is_none() {
-                let pick = preferred.clone().filter(|h| online.contains(h)).or_else(|| online.first().cloned());
-                if let Some(id) = pick {
-                    let dev = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
-                    let mut info = LinkInfo { name: dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default(), ..Default::default() };
-                    let mut params_request = String::new();
-                    if let Some(d) = &dev {
-                        params_request = match BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|x| d.RequestPreferredConnectionParameters(&x)) {
-                            // Request once and let it go, as up to 0.5.0. 0.5.1 held the
-                            // request and re-sent it every 5 s while the Mac kept
-                            // peripheral latency 22: the Mac stopped moving the pointer.
-                            Ok(r) => format!("{:?}", r.Status().map(|s| s.0)),
-                            Err(x) => format!("unsupported ({x})"),
-                        };
-                        info.conn_interval_ms = d.GetConnectionParameters().ok().and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
+            if changed {
+                // Neighbors came or went: update where the pointer may leave.
+                if let (Some((id, _)), Ok(g)) = (&connected, LAYOUT.lock()) {
+                    if let Some(l) = g.as_ref() {
+                        if let Some(i) = l.index_of(id) {
+                            model.set_exits(Some(exits_for(l, i, &online)));
+                        }
                     }
-                    pace = Duration::from_secs_f64((info.conn_interval_ms.unwrap_or(10.0) / 1000.0).max(0.008));
-                    log(format!("active Mac: {:?} interval={:?} ms → pointer reports every {:.1} ms; preferred-params request: {}", info.name, info.conn_interval_ms, pace.as_secs_f64() * 1000.0, params_request));
-                    cur_interval_ms = info.conn_interval_ms;
-                    last_latency = None;
-                    connected = Some((id, dev));
-                    while out_rx.try_recv().is_ok() {} // never replay stale input
-                    let _ = model.set_accepting(true);
-                    ev(LinkEvent::Up { info });
-                    ev(LinkEvent::Msg(Msg::Status { accepting: true, width: p.mac_width as u16, height: p.mac_height as u16 }));
                 }
+            }
+            if !online.is_empty() && !link_up {
+                link_up = true;
+                let first = &online[0];
+                let info = LinkInfo { name: names.get(first).cloned().unwrap_or_default(), conn_interval_ms: devs.get(first).and_then(|d| d.1), ..Default::default() };
+                while out_rx.try_recv().is_ok() {} // never replay stale input
+                let _ = model.set_accepting(true);
+                ev(LinkEvent::Up { info });
+                ev(LinkEvent::Msg(Msg::Status { accepting: true, width: p.mac_width as u16, height: p.mac_height as u16 }));
+            } else if online.is_empty() && link_up {
+                link_up = false;
+                let _ = model.set_accepting(false);
+                ev(LinkEvent::Down("no paired Mac connected".into()));
             }
             let active = connected.as_ref().map(|(id, _)| id.clone());
             let snapshot: Vec<HostState> = p
@@ -686,6 +690,42 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             scale_bits = sb;
             model.set_scale(f64::from_bits(sb));
             log(format!("pointer scale -> {:.2}", f64::from_bits(sb)));
+        }
+        // The router sends the pointer to a Mac: make it the one that gets
+        // the reports (the previous Mac already released everything).
+        let mut msg = msg;
+        if let Some(Msg::Enter { screen, .. }) = msg {
+            let pick = LAYOUT.lock().ok().and_then(|g| {
+                let l = g.as_ref()?;
+                let id = l.screens.get(screen as usize)?.id.clone()?;
+                Some((exits_for(l, screen as usize, &last_online), id))
+            });
+            match pick {
+                Some((exits, id)) if last_online.contains(&id) => {
+                    if connected.as_ref().map(|c| &c.0) != Some(&id) {
+                        let (dev, iv) = devs.get(&id).cloned().unwrap_or((None, None));
+                        log(format!("pointer -> {}", names.get(&id).cloned().unwrap_or_default()));
+                        if let Some((old, _)) = &connected {
+                            pointers.insert(old.clone(), last_pointer);
+                        }
+                        last_pointer = pointers.get(&id).copied().unwrap_or((bounds.w / 2.0, bounds.h / 2.0));
+                        connected = Some((id, dev));
+                        clients = None;
+                        (dx, dy) = (0, 0);
+                        cur_interval_ms = iv;
+                        last_latency = None;
+                        last_snapshot.clear(); // report the new active Mac
+                        dirty.store(true, Ordering::SeqCst);
+                    }
+                    model.set_exits(Some(exits));
+                }
+                _ => {
+                    log(format!("pointer entry to screen {screen} dropped: that Mac is not connected"));
+                    msg = None;
+                    last_snapshot.clear(); // remind the router who is online
+                    dirty.store(true, Ordering::SeqCst);
+                }
+            }
         }
         let Some((host_id, _)) = connected.clone() else {
             clients = None;

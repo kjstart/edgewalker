@@ -56,7 +56,6 @@ const ID_FORGET: usize = 131;
 const ID_PAIR: usize = 132;
 const ID_LOG: usize = 133;
 const ID_OPEN: usize = 134;
-const ID_NEXT: usize = 135;
 const ID_ABOUT: usize = 198;
 const ID_QUIT: usize = 199;
 
@@ -174,6 +173,7 @@ fn perform(d: Decision, in_hook: bool) {
             Action::ReleaseLocalKeys(_)
             | Action::ReleaseLocalButtons(_)
             | Action::TargetChanged { .. }
+            | Action::ScreenChanged { .. }
                 if in_hook =>
             {
                 // Keep the hook fast: no SendInput, shell or logging calls
@@ -209,6 +209,10 @@ fn perform(d: Decision, in_hook: bool) {
                     ENABLED_NOW.store(e, Ordering::SeqCst);
                 }
                 log(format!("target -> {target:?} ({reason:?})"));
+                update_tray();
+            }
+            Action::ScreenChanged { screen } => {
+                log(format!("pointer moved on to screen {screen}"));
                 update_tray();
             }
         }
@@ -402,8 +406,16 @@ fn primary_center() -> (i32, i32) {
 }
 
 fn refresh_screen() {
+    let sr = screen_rect();
+    let same = with_app(|a| {
+        let pc = a.router.layout().screens[0].rect;
+        pc.w == (sr.right - sr.left) as f64 && pc.h == (sr.bottom - sr.top) as f64
+    });
+    if same == Some(false) {
+        rebuild_router(); // the PC's size in the arrangement changed
+    }
     with_app(|a| {
-        a.router.set_screen(screen_rect());
+        a.router.set_screen(sr);
         a.router.set_park(primary_center());
     });
 }
@@ -500,7 +512,6 @@ fn show_menu() {
         add(0, "", MF_SEPARATOR);
         let pairing = crate::hogp::PAIRING.load(Ordering::SeqCst);
         add(ID_PAIR, if pairing { "Pairing…" } else if paired { "Pair another Mac…" } else { "Pair a Mac…" }, MF_STRING);
-        add(ID_NEXT, "Next Mac", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
         add(ID_FORGET, "Forget paired Macs…", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
         add(ID_ABOUT, "About", MF_STRING);
         add(0, "", MF_SEPARATOR);
@@ -636,9 +647,16 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "connected": a.link_info.is_some(),
             "macName": a.link_info.as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()),
             "paired": !s.hosts().is_empty(),
+            "pc": {
+                "w": a.router.layout().screens[0].rect.w,
+                "h": a.router.layout().screens[0].rect.h,
+            },
             "macs": s.hosts().iter().map(|id| {
                 let h = a.hosts.iter().find(|h| h.id == *id);
+                let l = a.router.layout();
+                let r = l.index_of(id).map(|i| l.screens[i].rect);
                 serde_json::json!({
+                    "x": r.map(|r| r.x), "y": r.map(|r| r.y), "w": r.map(|r| r.w), "h": r.map(|r| r.h),
                     "id": id,
                     "name": s.host_names.get(id).cloned().or_else(|| h.map(|h| h.bt_name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| "Mac".into()),
                     "btName": h.map(|h| h.bt_name.clone()).unwrap_or_default(),
@@ -736,10 +754,7 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
         ("set", Some("pointerScale")) => {
             let Some(v) = num.filter(|v| (0.05..=5.0).contains(v)) else { return };
             crate::hogp::set_pointer_scale(v);
-            with_app(|a| {
-                a.settings.pointer_scale = v;
-                save_settings(a);
-            });
+            resize_macs(|s| s.pointer_scale = v);
         }
         ("set", Some("intervalMs")) => {
             let Some(v) = num.filter(|v| (crate::hogp::MIN_REPORT_INTERVAL_MS..=50.0).contains(v)) else { return };
@@ -751,21 +766,23 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
         }
         ("set", Some("macWidth")) | ("set", Some("macHeight")) => {
             let Some(v) = num.filter(|v| (480.0..=8000.0).contains(v)) else { return };
-            with_app(|a| {
-                if key == Some("macWidth") {
-                    a.settings.mac_width = v as u32;
-                } else {
-                    a.settings.mac_height = v as u32;
-                }
-                save_settings(a);
-            });
+            resize_macs(|s| if key == Some("macWidth") { s.mac_width = v as u32 } else { s.mac_height = v as u32 });
         }
         ("switch", _) => {
             route(Input::Toggle, false);
         }
         ("pair", _) => start_pairing_cmd(),
-        ("nextHost", _) => crate::hogp::host_cmd(crate::hogp::HostCmd::Next),
-        ("activateHost", Some(id)) => crate::hogp::host_cmd(crate::hogp::HostCmd::Activate(id.to_string())),
+        ("place", Some(id)) => {
+            // Drag-and-drop on the arrangement: top-left corner in PC pixels.
+            let xy = value.and_then(|v| Some([v.get("x")?.as_f64()?, v.get("y")?.as_f64()?]));
+            let Some([x, y]) = xy.filter(|[x, y]| x.is_finite() && y.is_finite() && x.abs() < 1e5 && y.abs() < 1e5) else { return };
+            with_app(|a| {
+                if a.settings.hosts().iter().any(|h| h == id) {
+                    a.settings.host_layout.insert(id.to_string(), [x.round(), y.round()]);
+                }
+            });
+            rebuild_router();
+        }
         ("forgetHost", Some(id)) => {
             crate::hogp::host_cmd(crate::hogp::HostCmd::Forget(id.to_string()));
             with_app(|a| {
@@ -846,11 +863,9 @@ fn rebuild_router() {
     if let Some(d) = d {
         perform(d, false);
     }
-    with_app(|a| match a.settings.router_config() {
-        Ok(cfg) => {
+    with_app(|a| match make_router(&mut a.settings, &a.hosts) {
+        Ok(mut r) => {
             let enabled = a.router.enabled();
-            let mut r = Router::new(cfg, screen_rect());
-            r.set_park(primary_center());
             let t = a.t0.elapsed().as_millis() as u64;
             if a.link_info.is_some() {
                 r.handle(Input::RemoteStatus { accepting: a.remote_accepting }, t);
@@ -862,6 +877,38 @@ fn rebuild_router() {
         Err(e) => log(format!("invalid settings: {e}")),
     });
     update_tray();
+}
+
+/// Change a setting that sizes the Macs in the arrangement, keep them
+/// touching their neighbors, and apply it.
+fn resize_macs(change: impl FnOnce(&mut Settings)) {
+    with_app(|a| {
+        let old = a.settings.mac_size();
+        let pc = a.router.layout().screens[0].rect;
+        change(&mut a.settings);
+        a.settings.rescale_layout(old, (pc.w, pc.h));
+    });
+    rebuild_router();
+}
+
+/// A router for the current settings and screen: Macs without a place get
+/// one (saved in `settings`), connected Macs are marked online, and the HID
+/// thread gets the same arrangement.
+fn make_router(settings: &mut Settings, hosts: &[crate::link::HostState]) -> Result<Router, String> {
+    let sr = screen_rect();
+    let mut cfg = settings.router_config_for((sr.right - sr.left) as f64, (sr.bottom - sr.top) as f64)?;
+    settings.fix_layout(&cfg.layout);
+    for sc in cfg.layout.screens.iter_mut().skip(1) {
+        sc.online = hosts.iter().any(|h| h.online && Some(&h.id) == sc.id.as_ref());
+    }
+    let unreachable = cfg.layout.unreachable();
+    if !unreachable.is_empty() {
+        log(format!("arrangement: {} Mac(s) touch no other screen and cannot be reached by the pointer", unreachable.len()));
+    }
+    crate::hogp::set_layout(cfg.layout.clone());
+    let mut r = Router::new(cfg, sr);
+    r.set_park(primary_center());
+    Ok(r)
 }
 
 fn on_command(id: usize) {
@@ -901,7 +948,6 @@ fn on_command(id: usize) {
             log("settings file opened: pointer_scale and hid_report_interval_ms apply when saved; other fields after a restart");
         }
         ID_OPEN => open_ui(None),
-        ID_NEXT => crate::hogp::host_cmd(crate::hogp::HostCmd::Next),
         ID_FORGET if open_ui_ok(Some("pairing")) => {}
         ID_PAIR if open_ui_ok(Some("pairing")) => {
             if !crate::hogp::PAIRING.load(Ordering::SeqCst) {
@@ -975,6 +1021,7 @@ fn on_link_event(ev: LinkEvent) {
                 a.settings.add_host(id);
                 a.settings.save(&crate::config::path())
             });
+            rebuild_router();
             match r {
                 Some(Ok(())) => {
                     log("Mac paired and remembered");
@@ -990,7 +1037,16 @@ fn on_link_event(ev: LinkEvent) {
             }
         }
         LinkEvent::Hosts(h) => {
-            with_app(|a| a.hosts = h);
+            let flags: Vec<(u8, bool)> = with_app(|a| {
+                let l = a.router.layout();
+                let v = l.screens.iter().enumerate().skip(1).map(|(i, sc)| (i as u8, h.iter().any(|x| x.online && Some(&x.id) == sc.id.as_ref()))).collect();
+                a.hosts = h;
+                v
+            })
+            .unwrap_or_default();
+            for (screen, online) in flags {
+                route(Input::ScreenOnline { screen, online }, false);
+            }
         }
         LinkEvent::Down(e) => {
             let was_up = with_app(|a| {
@@ -1261,8 +1317,9 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
         }
     };
 
-    let mut router = Router::new(cfg, screen_rect());
-    router.set_park(primary_center());
+    let _ = cfg;
+    let mut router = make_router(&mut settings, &[])?;
+    let _ = settings.save(&path);
     if paused {
         router.handle(Input::SetEnabled(false), 0);
     }

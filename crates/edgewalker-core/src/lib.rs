@@ -4,6 +4,7 @@
 pub mod config;
 pub mod hid;
 pub mod keymap;
+pub mod layout;
 pub mod protocol;
 pub mod receiver;
 pub mod router;

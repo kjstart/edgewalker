@@ -83,36 +83,39 @@
 
   /* the layout stage: the one bold element */
   .stage {
-    position: relative; height: 360px; border-radius: 8px; overflow: hidden;
+    position: relative; height: 380px; border-radius: 8px; overflow: hidden;
     background:
       radial-gradient(120% 90% at 50% 0%, rgba(79, 70, 229, 0.18), transparent 60%),
       var(--surface);
     border: 1px solid var(--stroke);
   }
-  .screen {
-    position: absolute; width: 120px; height: 76px; border-radius: 9px;
-    background: var(--screen); border: 5px solid var(--indigo);
-    box-shadow: 0 10px 24px rgba(55, 48, 163, 0.22);
-    display: grid; place-items: end center; padding-bottom: 6px;
+  /* screens of the arrangement, drawn to scale */
+  .scr {
+    position: absolute; box-sizing: border-box; border-radius: 6px; padding: 4px 6px;
+    background: var(--screen); border: 3px solid var(--indigo);
+    box-shadow: 0 8px 20px rgba(55, 48, 163, 0.2);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; overflow: hidden;
   }
-  .screen::after { /* stand */
-    content: ""; position: absolute; bottom: -16px; left: 50%; width: 30px; height: 7px;
-    margin-left: -15px; border-radius: 0 0 6px 6px; background: var(--indigo); opacity: .85;
+  .scr b { font-weight: 600; font-size: 12px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .scr small { font-size: 11px; color: var(--text-2); white-space: nowrap; }
+  .scr.mac { border-color: var(--indigo-soft); cursor: grab; touch-action: none; }
+  .scr.mac.off { border-style: dashed; box-shadow: none; opacity: .6; }
+  .scr.dragging { opacity: .75; cursor: grabbing; z-index: 4; box-shadow: 0 14px 30px rgba(0, 0, 0, .3); }
+  .ghost {
+    position: absolute; box-sizing: border-box; border-radius: 6px; pointer-events: none; z-index: 3;
+    border: 2px dashed var(--indigo-soft); background: rgba(79, 70, 229, 0.14);
   }
-  .screen b { font-weight: 600; font-size: 12px; color: var(--text-2); }
-  .slot {
-    all: unset; position: absolute; width: 120px; height: 76px; border-radius: 9px;
-    border: 2px dashed var(--stroke); display: grid; place-items: center; box-sizing: border-box;
-    color: var(--text-2); font-size: 12px; opacity: .6; transition: opacity .2s;
-  }
-  .stage:hover .slot, .slot:focus-visible { opacity: 1; }
-  .slot:hover { border-color: var(--indigo-soft); color: var(--indigo-soft); }
+  /* where the pointer crosses between two connected screens */
+  .seam { position: absolute; background: #facc15; border-radius: 2px; pointer-events: none; z-index: 2; }
   .cursor {
-    position: absolute; width: 30px; height: 30px; pointer-events: none;
+    position: absolute; width: 26px; height: 26px; pointer-events: none; z-index: 5;
     filter: drop-shadow(0 2px 3px rgba(0,0,0,.25));
   }
   /* animate moves only after the first placement, so nothing flies in */
-  .stage.ready .screen, .stage.ready .cursor { transition: left .45s cubic-bezier(.2,.8,.2,1), top .45s cubic-bezier(.2,.8,.2,1); }
+  .stage.ready .scr:not(.dragging), .stage.ready .cursor {
+    transition: left .35s cubic-bezier(.2,.8,.2,1), top .35s cubic-bezier(.2,.8,.2,1), width .35s, height .35s;
+  }
   .stage-caption {
     position: absolute; left: 16px; bottom: 12px; right: 16px;
     display: flex; justify-content: space-between; align-items: center; color: var(--text-2); font-size: 12px;
@@ -200,14 +203,9 @@
   <!-- Home -->
   <section id="home">
     <h1>Home</h1>
-    <p class="lede">Push the pointer past the shared edge to control the Mac, and back to return. Click a dashed outline to move the Mac.</p>
+    <p class="lede">The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a Mac to put it where it sits on your desk.</p>
     <div class="stage" id="stage">
-      <button class="slot" data-edge="Left">Left</button>
-      <button class="slot" data-edge="Right">Right</button>
-      <button class="slot" data-edge="Top">Above</button>
-      <button class="slot" data-edge="Bottom">Below</button>
-      <div class="screen" id="pc"><b id="pcName">This PC</b></div>
-      <div class="screen" id="mac"><b id="macLabel">Mac</b></div>
+      <div class="ghost" id="ghost" hidden></div>
       <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 6.2-6.4 2.2-2.2 6.4z" fill="#facc15" stroke="#3730a3" stroke-width="1.8" stroke-linejoin="round"/></svg>
       <div class="stage-caption"><span id="edgeText"></span><span class="chip"><span class="dot" id="linkDot"></span><span id="linkText"></span></span></div>
     </div>
@@ -222,10 +220,6 @@
       <div class="row">
         <div class="label">Start with Windows<small>Runs in the notification area when you sign in.</small></div>
         <button class="toggle" role="switch" id="autostart" aria-label="Start with Windows"></button>
-      </div>
-      <div class="row" id="nextRow" hidden>
-        <div class="label">Next Mac<small>Sends the keyboard and mouse to the next connected Mac.</small></div>
-        <button class="btn" id="nextMac">Next Mac</button>
       </div>
       <div class="row">
         <div class="label">Switch now<small id="switchHint"></small></div>
@@ -376,33 +370,165 @@ function confirmBox(title, body, yes) {
   });
 }
 
-// stage geometry
-// Screens are 120 x 76 with a 16 px stand; the PC sits in the middle and the
-// four places around it all fit inside the stage (caption strip at the bottom).
-const SW = 120, SH = 76, GX = 40, GY = 34;
-const OFF = { Left: [-(SW + GX), 0], Right: [SW + GX, 0], Top: [0, -(SH + GY)], Bottom: [0, SH + GY] };
-function place(el, x, y) { el.style.left = x + "px"; el.style.top = y + "px"; }
+// The arrangement: this PC and the paired Macs to scale, as on the desk.
+// Layout units are PC pixels; y grows downward; the PC is at (0, 0).
+let view = null;  // canvas px = layout * k + (ox, oy)
+let drag = null;  // the Mac being dragged
+const els = new Map(); // screen key -> element
+const px = v => Math.round(v) + "px";
+function setBox(el, r) { el.style.left = px(r.x * view.k + view.ox); el.style.top = px(r.y * view.k + view.oy); el.style.width = px(r.w * view.k); el.style.height = px(r.h * view.k); }
+function screens() {
+  const v = [{ key: "pc", x: 0, y: 0, w: S.pc.w, h: S.pc.h, online: true, pc: true, name: S.computerName }];
+  for (const m of S.macs || []) if (m.x != null) v.push({ ...m, key: m.id, pc: false });
+  return v;
+}
+function fitView(sc, st) {
+  // room around the screens to drag a Mac to any side
+  const mw = Math.max(...sc.map(r => r.w)), mh = Math.max(...sc.map(r => r.h));
+  const x0 = Math.min(...sc.map(r => r.x)) - mw * 0.3, x1 = Math.max(...sc.map(r => r.x + r.w)) + mw * 0.3;
+  const y0 = Math.min(...sc.map(r => r.y)) - mh * 0.3, y1 = Math.max(...sc.map(r => r.y + r.h)) + mh * 0.3;
+  const W = st.clientWidth - 24, H = st.clientHeight - 44;
+  const k = Math.min(W / (x1 - x0), H / (y1 - y0), 0.14);
+  return { k, ox: 12 + (W - (x1 - x0) * k) / 2 - x0 * k, oy: 8 + (H - (y1 - y0) * k) / 2 - y0 * k };
+}
+const overlaps = (a, b) => a.x < b.x + b.w - 1 && b.x < a.x + a.w - 1 && a.y < b.y + b.h - 1 && b.y < a.y + a.h - 1;
+// Nearest free place for `a` at `raw` that touches another screen: flush
+// against one of its sides, sliding along it, pulled to aligned edges,
+// centers and half-screen offsets when close.
+function snap(a, raw, others) {
+  const tol = 14 / view.k, minOv = Math.min(a.w, a.h) * 0.15;
+  const pull = (v, marks) => { let best = v, d = tol; for (const m of marks) if (Math.abs(m - v) < d) { d = Math.abs(m - v); best = m; } return best; };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  let best = null;
+  for (const b of others) for (const side of ["L", "R", "T", "B"]) {
+    let x, y;
+    if (side === "L" || side === "R") {
+      x = side === "L" ? b.x - a.w : b.x + b.w;
+      y = clamp(raw.y, b.y - a.h + minOv, b.y + b.h - minOv);
+      y = pull(y, [b.y, b.y + b.h - a.h, b.y + (b.h - a.h) / 2, b.y + b.h / 2, b.y + b.h / 2 - a.h]);
+    } else {
+      y = side === "T" ? b.y - a.h : b.y + b.h;
+      x = clamp(raw.x, b.x - a.w + minOv, b.x + b.w - minOv);
+      x = pull(x, [b.x, b.x + b.w - a.w, b.x + (b.w - a.w) / 2, b.x + b.w / 2, b.x + b.w / 2 - a.w]);
+    }
+    const c = { x, y, w: a.w, h: a.h };
+    if (others.some(o => overlaps(c, o))) continue;
+    const d = Math.hypot(x - raw.x, y - raw.y);
+    if (!best || d < best.d) best = { x, y, d };
+  }
+  return best;
+}
+// Shared stretches of edge between two connected screens.
+function seams(sc) {
+  const out = [];
+  for (let i = 0; i < sc.length; i++) for (let j = i + 1; j < sc.length; j++) {
+    const a = sc[i], b = sc[j];
+    if (!a.online || !b.online) continue;
+    for (const [p, q] of [[a, b], [b, a]]) {
+      if (Math.abs(p.x + p.w - q.x) < 1) { const lo = Math.max(p.y, q.y), hi = Math.min(p.y + p.h, q.y + q.h); if (hi - lo > 1) out.push({ x: q.x, y: lo, w: 0, h: hi - lo }); }
+      if (Math.abs(p.y + p.h - q.y) < 1) { const lo = Math.max(p.x, q.x), hi = Math.min(p.x + p.w, q.x + q.w); if (hi - lo > 1) out.push({ x: lo, y: q.y, w: hi - lo, h: 0 }); }
+    }
+  }
+  return out;
+}
 function layout() {
-  if (!S) return;
+  if (!S || !S.pc) return;
   const st = $("stage");
   if (!st.clientWidth) return; // Home is hidden; show() lays it out later
-  const cx = (st.clientWidth - SW) / 2, cy = (st.clientHeight - 40 - SH) / 2;
-  place($("pc"), cx, cy);
-  const [dx, dy] = OFF[S.edge] || OFF.Right;
-  place($("mac"), cx + dx, cy + dy);
-  document.querySelectorAll(".slot").forEach(s => {
-    const [sx, sy] = OFF[s.dataset.edge];
-    place(s, cx + sx, cy + sy);
-    s.hidden = s.dataset.edge === S.edge;
-  });
-  const on = S.target === "remote" ? $("mac") : $("pc");
-  place($("cursor"), parseFloat(on.style.left) + 64, parseFloat(on.style.top) + 18);
+  const sc = screens();
+  if (!drag) view = fitView(sc, st);
+  const keep = new Set(sc.map(r => r.key));
+  for (const [k, el] of els) if (!keep.has(k)) { el.remove(); els.delete(k); }
+  for (const r of sc) {
+    let el = els.get(r.key);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "scr";
+      if (!r.pc) { el.tabIndex = 0; el.dataset.id = r.id; el.addEventListener("pointerdown", startDrag); el.addEventListener("keydown", nudge); }
+      st.insertBefore(el, $("ghost"));
+      els.set(r.key, el);
+    }
+    if (drag && drag.id === r.key) continue;
+    el.classList.toggle("mac", !r.pc);
+    el.classList.toggle("off", !r.online);
+    el.innerHTML = `<b>${esc(r.name)}</b><small>${r.pc ? "This PC" : r.online ? "Connected" : "Not connected"}</small>`;
+    el.title = r.pc ? "" : "Drag to move. Arrow keys move it too.";
+    el.setAttribute("aria-label", r.pc ? `${r.name}, this PC` : `${r.name}, ${r.online ? "connected" : "not connected"}. Arrow keys move it.`);
+    setBox(el, r);
+  }
+  st.querySelectorAll(".seam").forEach(e => e.remove());
+  if (!drag) for (const m of seams(sc)) {
+    const e = document.createElement("div");
+    e.className = "seam";
+    e.style.left = px(m.x * view.k + view.ox - (m.w ? 0 : 2)); e.style.top = px(m.y * view.k + view.oy - (m.h ? 0 : 2));
+    e.style.width = px(m.w ? m.w * view.k : 4); e.style.height = px(m.h ? m.h * view.k : 4);
+    st.insertBefore(e, $("ghost"));
+  }
+  const act = (S.macs || []).find(m => m.active);
+  const on = S.target === "remote" && act ? sc.find(r => r.key === act.id) : sc[0];
+  const c = $("cursor");
+  c.hidden = !!drag;
+  if (on) { c.style.left = px((on.x + on.w) * view.k + view.ox - 30); c.style.top = px(on.y * view.k + view.oy + 6); } // top-right corner, clear of the name
+  $("edgeText").textContent = !(S.macs || []).length ? "Pair a Mac to place it here" : "Drag a Mac to move it";
   if (!st.classList.contains("ready")) requestAnimationFrame(() => requestAnimationFrame(() => st.classList.add("ready")));
 }
 window.addEventListener("resize", layout);
-document.querySelectorAll(".slot").forEach(s => s.onclick = () => send("set", { key: "edge", value: s.dataset.edge }));
 
-const EDGE_TEXT = { Left: "Mac is to the left", Right: "Mac is to the right", Top: "Mac is above", Bottom: "Mac is below" };
+function others(id) { return screens().filter(r => r.key !== id); }
+function startDrag(e) {
+  if (e.button !== 0) return;
+  const el = e.currentTarget, id = el.dataset.id;
+  const r = screens().find(x => x.key === id);
+  if (!r) return;
+  const sr = $("stage").getBoundingClientRect();
+  drag = { id, el, r, gx: (e.clientX - sr.left - view.ox) / view.k - r.x, gy: (e.clientY - sr.top - view.oy) / view.k - r.y, best: null };
+  try { el.setPointerCapture(e.pointerId); } catch {}
+  el.classList.add("dragging");
+  el.addEventListener("pointermove", moveDrag);
+  el.addEventListener("pointerup", endDrag);
+  el.addEventListener("pointercancel", endDrag);
+  layout();
+}
+function moveDrag(e) {
+  if (!drag) return;
+  const sr = $("stage").getBoundingClientRect();
+  const raw = { x: (e.clientX - sr.left - view.ox) / view.k - drag.gx, y: (e.clientY - sr.top - view.oy) / view.k - drag.gy };
+  setBox(drag.el, { ...drag.r, ...raw });
+  drag.best = snap(drag.r, raw, others(drag.id));
+  const g = $("ghost");
+  g.hidden = !drag.best;
+  if (drag.best) setBox(g, { ...drag.r, ...drag.best });
+}
+function endDrag(e) {
+  if (!drag) return;
+  const { el, id, best, r } = drag;
+  el.removeEventListener("pointermove", moveDrag);
+  el.removeEventListener("pointerup", endDrag);
+  el.removeEventListener("pointercancel", endDrag);
+  el.classList.remove("dragging");
+  $("ghost").hidden = true;
+  drag = null;
+  if (best && e.type === "pointerup" && (Math.abs(best.x - r.x) > 0.5 || Math.abs(best.y - r.y) > 0.5)) moveMac(id, best);
+  layout();
+}
+function moveMac(id, p) {
+  const m = (S.macs || []).find(m => m.id === id);
+  if (m) { m.x = Math.round(p.x); m.y = Math.round(p.y); }
+  send("place", { key: id, value: { x: Math.round(p.x), y: Math.round(p.y) } });
+}
+// Keyboard: arrows move a focused Mac a quarter screen and snap.
+function nudge(e) {
+  const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (!dir || drag) return;
+  e.preventDefault();
+  const id = e.currentTarget.dataset.id, r = screens().find(x => x.key === id);
+  for (let step = 1; step <= 8; step++) {
+    const raw = { x: r.x + dir[0] * r.w * 0.25 * step, y: r.y + dir[1] * r.h * 0.25 * step };
+    const b = snap(r, raw, others(id));
+    if (b && (Math.abs(b.x - r.x) > 0.5 || Math.abs(b.y - r.y) > 0.5)) { moveMac(id, b); layout(); els.get(id)?.focus(); return; }
+  }
+}
+
 const kbd = combo => `<span class="combo">` + combo.split("+").map(k => `<kbd>${k.trim().replace(/[<>&]/g, "")}</kbd>`).join(" + ") + `</span>`;
 
 // Ask the host window to grow so the visible page needs no scrollbar.
@@ -414,13 +540,12 @@ function fit() {
 function render(s) {
   const first = !S;
   S = s;
-  $("pcName").textContent = s.computerName; $("pcName2").textContent = s.computerName;
-  $("edgeText").textContent = EDGE_TEXT[s.edge] || "";
+  $("pcName2").textContent = s.computerName;
   const link = s.pairing ? ["warn", "Pairing…"] : !s.paired ? ["warn", "No Mac paired"]
     : s.connected ? ["ok", "Mac connected"] : ["", "Waiting for the Mac"];
   $("linkDot").className = "dot " + link[0]; $("linkText").textContent = link[1];
   $("targetText").textContent = !s.enabled ? "Sharing is paused"
-    : s.target === "remote" ? "Controlling the Mac" : "Controlling this PC";
+    : s.target === "remote" ? `Controlling ${((s.macs || []).find(m => m.active) || { name: "the Mac" }).name}` : "Controlling this PC";
   $("switchHint").innerHTML = `Or press ${kbd(s.switchHotkey)}`;
   $("enabled").setAttribute("aria-checked", s.enabled);
   $("switchNow").disabled = !s.connected || !s.enabled;
@@ -438,11 +563,8 @@ function render(s) {
   if (!recording) { $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey); }
 
   const macs = s.macs || [];
-  const active = macs.find(m => m.active);
-  $("macLabel").textContent = active ? active.name : (macs[0] ? macs[0].name : "Mac");
-  $("nextRow").hidden = macs.filter(m => m.online).length < 2;
   $("pairLede").textContent = macs.length
-    ? "Paired Macs connect by themselves whenever Edgewalker runs. One of them gets the keyboard and mouse at a time."
+    ? "Paired Macs connect by themselves whenever Edgewalker runs. Arrange them on Home."
     : "Pair a Mac once; after that it connects by itself whenever Edgewalker runs.";
   renderMacs(macs);
   $("pairSummary").textContent = macs.length === 0 ? "No Mac paired" : macs.length === 1 ? "1 Mac paired" : `${macs.length} Macs paired`;
@@ -472,7 +594,6 @@ numberSetting($("interval"), $("intervalRange"), "intervalMs", 15, 50);
 numberSetting($("macW"), null, "macWidth", 640, 8000);
 numberSetting($("macH"), null, "macHeight", 480, 5000);
 $("pairBtn").onclick = () => send("pair");
-$("nextMac").onclick = () => send("nextHost");
 
 // Paired Macs: one row each.
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -483,9 +604,8 @@ function renderMacs(macs) {
   list.innerHTML = macs.map(m => `
     <div class="row" data-id="${esc(m.id)}">
       <div class="label">${esc(m.name)}<small class="mac-state ${m.active ? "active" : ""}">${
-        m.active ? "Gets the keyboard and mouse" : m.online ? "Connected" : "Not connected"}${
+        m.active ? "Has the pointer" : m.online ? "Connected" : "Not connected"}${
         m.btName && m.btName !== m.name ? " · " + esc(m.btName) : ""}</small></div>
-      ${m.online && !m.active ? `<button class="btn" data-act="use">Use</button>` : ""}
       <button class="btn" data-act="rename">Rename</button>
       <button class="btn danger" data-act="forget">Forget</button>
     </div>`).join("");
@@ -496,7 +616,6 @@ $("macList").addEventListener("click", async e => {
   const id = b.closest(".row").dataset.id;
   const mac = (S.macs || []).find(m => m.id === id);
   if (!mac) return;
-  if (b.dataset.act === "use") send("activateHost", { key: id });
   if (b.dataset.act === "rename") askName(id);
   if (b.dataset.act === "forget" && await confirmBox(`Forget ${mac.name}?`,
       "This PC stops sending it keyboard and mouse input now. On that Mac, also remove this PC in System Settings › Bluetooth, or it keeps connecting.",

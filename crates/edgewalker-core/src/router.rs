@@ -20,7 +20,10 @@
 use std::collections::HashMap;
 
 use crate::keymap::{mods, Chord, ModifierMap};
+use crate::layout::{Layout, PC};
 use crate::protocol::{Edge, KeyAction, Msg};
+
+const EDGES: [Edge; 4] = [Edge::Right, Edge::Left, Edge::Bottom, Edge::Top];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -40,8 +43,8 @@ impl Rect {
 
 #[derive(Debug, Clone)]
 pub struct RouterConfig {
-    /// Edge of the local screen beyond which the remote screen lies.
-    pub remote_edge: Edge,
+    /// Where the Macs are, relative to this PC (screen 0).
+    pub layout: Layout,
     pub switch_hotkey: Chord,
     pub panic_hotkey: Chord,
     pub modifier_map: ModifierMap,
@@ -54,7 +57,7 @@ pub struct RouterConfig {
 impl Default for RouterConfig {
     fn default() -> Self {
         RouterConfig {
-            remote_edge: Edge::Right,
+            layout: Layout::single(1920.0, 1080.0, 1920.0, 1080.0, Edge::Right),
             switch_hotkey: "Ctrl+Alt+Space".parse().unwrap(),
             panic_hotkey: "Ctrl+Alt+Backspace".parse().unwrap(),
             modifier_map: ModifierMap::pc_to_mac(),
@@ -81,7 +84,11 @@ pub enum Input {
     /// Link (re)established / receiver status changed.
     RemoteStatus { accepting: bool },
     LinkDown,
+    /// The pointer left the active Mac through `edge` (the Mac's edge) at
+    /// `pos` (fraction along it).
     RemoteReturned { edge: Edge, pos: u16 },
+    /// A Mac (layout screen index) connected or disconnected.
+    ScreenOnline { screen: u8, online: bool },
     SetEnabled(bool),
     /// Same as the switch hotkey (e.g. from a tray menu).
     Toggle,
@@ -100,6 +107,8 @@ pub enum Action {
     /// Local is back: show the cursor at (x, y).
     ShowCursorAt { x: i32, y: i32 },
     TargetChanged { target: Target, reason: Reason },
+    /// The pointer moved from one Mac to another (layout screen index).
+    ScreenChanged { screen: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +153,12 @@ pub struct Router {
     park: (i32, i32),
     armed: bool,
     disarm_until_ms: u64,
+    /// PC edge the pointer last came back through (re-arm distance).
+    rearm_edge: Edge,
+    /// Layout index of the Mac that has the input (when remote).
+    remote_screen: usize,
+    /// Mac the switch hotkey goes to.
+    last_remote: usize,
     /// After a warp, moves already queued by the OS still carry positions
     /// relative to the old cursor spot. Swallow moves until one lands near
     /// the warp target (or a short timeout) so the pointer never jumps.
@@ -169,6 +184,9 @@ impl Router {
             park: c,
             armed: true,
             disarm_until_ms: 0,
+            rearm_edge: Edge::Right,
+            remote_screen: 1,
+            last_remote: 1,
             settle: None,
         }
     }
@@ -184,6 +202,13 @@ impl Router {
     }
     pub fn config(&self) -> &RouterConfig {
         &self.cfg
+    }
+    /// Layout index of the Mac that has the input, if any.
+    pub fn remote_screen(&self) -> Option<usize> {
+        (self.target == Target::Remote).then_some(self.remote_screen)
+    }
+    pub fn layout(&self) -> &Layout {
+        &self.cfg.layout
     }
     pub fn set_screen(&mut self, screen: Rect) {
         self.screen = screen;
@@ -204,6 +229,26 @@ impl Router {
 
     fn can_go_remote(&self) -> bool {
         self.enabled && self.accepting == Some(true) && self.target == Target::Local
+    }
+
+    /// Mac for the switch hotkey: the last one used, else the first online.
+    fn hotkey_screen(&self) -> Option<usize> {
+        let l = &self.cfg.layout;
+        if self.last_remote != PC && l.online(self.last_remote) {
+            return Some(self.last_remote);
+        }
+        (1..l.screens.len()).find(|i| l.online(*i))
+    }
+
+    fn hotkey_remote(&mut self, now_ms: u64, d: &mut Decision) {
+        self.enabled = true;
+        if !self.can_go_remote() {
+            return;
+        }
+        if let Some(s) = self.hotkey_screen() {
+            self.saved_local_pos = self.last_pos;
+            self.go_remote(s, Edge::Left, 0, false, now_ms, d);
+        }
     }
 
     pub fn handle(&mut self, input: Input, now_ms: u64) -> Decision {
@@ -232,18 +277,24 @@ impl Router {
             }
             Input::RemoteReturned { edge, pos } => {
                 let remote_buttons = self.buttons.values().any(|v| matches!(v, Delivered::Remote(_)));
-                if self.target == Target::Remote && edge == self.cfg.remote_edge.opposite() && !remote_buttons {
-                    self.go_local(Some(pos), Reason::RemoteReturned, now_ms, &mut d);
+                if self.target == Target::Remote && !remote_buttons {
+                    self.on_remote_exit(edge, pos, now_ms, &mut d);
+                }
+            }
+            Input::ScreenOnline { screen, online } => {
+                let i = screen as usize;
+                if let Some(s) = self.cfg.layout.screens.get_mut(i) {
+                    if i != PC {
+                        s.online = online;
+                    }
+                }
+                if !online && self.target == Target::Remote && self.remote_screen == i {
+                    self.go_local(None, Reason::LinkLost, now_ms, &mut d);
                 }
             }
             Input::Toggle => match self.target {
                 Target::Remote => self.go_local(None, Reason::Hotkey, now_ms, &mut d),
-                Target::Local => {
-                    self.enabled = true;
-                    if self.can_go_remote() {
-                        self.go_remote(false, now_ms, &mut d);
-                    }
-                }
+                Target::Local => self.hotkey_remote(now_ms, &mut d),
             },
             Input::ForceLocal => {
                 if self.target == Target::Remote {
@@ -274,12 +325,7 @@ impl Router {
                     d.swallow = true;
                     match self.target {
                         Target::Remote => self.go_local(None, Reason::Hotkey, now_ms, d),
-                        Target::Local => {
-                            self.enabled = true;
-                            if self.can_go_remote() {
-                                self.go_remote(false, now_ms, d);
-                            }
-                        }
+                        Target::Local => self.hotkey_remote(now_ms, d),
                     }
                     return;
                 }
@@ -346,9 +392,9 @@ impl Router {
         }
     }
 
-    fn dist_from_edge(&self, x: i32, y: i32) -> i32 {
+    fn dist_from_edge(&self, e: Edge, x: i32, y: i32) -> i32 {
         let s = &self.screen;
-        match self.cfg.remote_edge {
+        match e {
             Edge::Right => (s.right - 1) - x,
             Edge::Left => x - s.left,
             Edge::Top => y - s.top,
@@ -368,14 +414,28 @@ impl Router {
         match self.target {
             Target::Local => {
                 self.last_pos = (x, y);
-                let dist = self.dist_from_edge(x, y);
-                if !self.armed && (dist >= self.cfg.rearm_distance_px || now_ms >= self.disarm_until_ms) {
+                if !self.armed && (self.dist_from_edge(self.rearm_edge, x, y) >= self.cfg.rearm_distance_px || now_ms >= self.disarm_until_ms) {
                     self.armed = true;
                 }
                 let local_button = self.buttons.values().any(|v| *v == Delivered::Local);
-                if self.cfg.edge_switching && self.armed && dist <= 0 && !local_button && self.can_go_remote() {
+                if !(self.cfg.edge_switching && self.armed && !local_button && self.can_go_remote()) {
+                    return;
+                }
+                let pc = self.cfg.layout.screens[PC].rect;
+                for e in EDGES {
+                    if self.dist_from_edge(e, x, y) > 0 {
+                        continue;
+                    }
+                    let f = self.frac_along_edge(e, (x, y));
+                    let Some((j, entry, pos)) = self.cfg.layout.neighbor(PC, e, pc.along(e, f)) else { continue };
+                    if j == PC || !self.cfg.layout.online(j) {
+                        continue;
+                    }
                     d.swallow = true;
-                    self.go_remote(true, now_ms, d);
+                    // Resume at the same spot along the edge, slightly inside.
+                    self.saved_local_pos = self.point_on_edge(e, f);
+                    self.go_remote(j, entry, pos, true, now_ms, d);
+                    return;
                 }
             }
             Target::Remote => {
@@ -391,9 +451,9 @@ impl Router {
         }
     }
 
-    fn frac_along_edge(&self, (x, y): (i32, i32)) -> u16 {
+    fn frac_along_edge(&self, e: Edge, (x, y): (i32, i32)) -> u16 {
         let s = &self.screen;
-        let (v, lo, hi) = match self.cfg.remote_edge {
+        let (v, lo, hi) = match e {
             Edge::Left | Edge::Right => (y, s.top, s.bottom - 1),
             Edge::Top | Edge::Bottom => (x, s.left, s.right - 1),
         };
@@ -403,11 +463,11 @@ impl Router {
         (((v.clamp(lo, hi) - lo) as i64 * 65535) / (hi - lo) as i64) as u16
     }
 
-    fn point_on_edge(&self, frac: u16) -> (i32, i32) {
+    fn point_on_edge(&self, e: Edge, frac: u16) -> (i32, i32) {
         let s = &self.screen;
         let inset = 2;
         let along = |lo: i32, hi: i32| lo + ((hi - lo) as i64 * frac as i64 / 65535) as i32;
-        match self.cfg.remote_edge {
+        match e {
             Edge::Right => (s.right - 1 - inset, along(s.top, s.bottom - 1)),
             Edge::Left => (s.left + inset, along(s.top, s.bottom - 1)),
             Edge::Top => (along(s.left, s.right - 1), s.top + inset),
@@ -448,15 +508,35 @@ impl Router {
         }
     }
 
-    fn go_remote(&mut self, via_edge: bool, now_ms: u64, d: &mut Decision) {
-        self.orphan_local(d);
-        let pos = self.frac_along_edge(self.last_pos);
-        self.saved_local_pos = self.last_pos;
-        if via_edge {
-            // Resume at the same spot along the edge, slightly inside.
-            self.saved_local_pos = self.point_on_edge(pos);
+    /// The active Mac reported the pointer leaving through `edge`: go to
+    /// whatever shares that edge (the PC or another Mac).
+    fn on_remote_exit(&mut self, edge: Edge, pos: u16, now_ms: u64, d: &mut Decision) {
+        let cur = self.remote_screen;
+        let Some(a) = self.cfg.layout.screens.get(cur).map(|s| s.rect) else {
+            self.go_local(None, Reason::RemoteReturned, now_ms, d);
+            return;
+        };
+        match self.cfg.layout.neighbor(cur, edge, a.along(edge, pos)) {
+            Some((PC, pc_edge, f)) => self.go_local(Some((pc_edge, f)), Reason::RemoteReturned, now_ms, d),
+            Some((j, entry, f)) if self.cfg.layout.online(j) => {
+                // Mac to Mac: the old Mac released everything when it reported
+                // the exit; keys still physically held are not carried over.
+                self.orphan_remote();
+                d.actions.push(Action::Send(Msg::Enter { screen: j as u8, edge: entry, pos: f, warp: true }));
+                self.remote_screen = j;
+                self.last_remote = j;
+                d.actions.push(Action::ScreenChanged { screen: j });
+            }
+            // Nothing (online) there: stay, put the pointer back on this Mac.
+            _ => d.actions.push(Action::Send(Msg::Enter { screen: cur as u8, edge, pos, warp: true })),
         }
-        d.actions.push(Action::Send(Msg::Enter { edge: self.cfg.remote_edge.opposite(), pos, warp: via_edge }));
+    }
+
+    fn go_remote(&mut self, screen: usize, edge: Edge, pos: u16, via_edge: bool, now_ms: u64, d: &mut Decision) {
+        self.orphan_local(d);
+        self.remote_screen = screen;
+        self.last_remote = screen;
+        d.actions.push(Action::Send(Msg::Enter { screen: screen as u8, edge, pos, warp: via_edge }));
         d.actions.push(Action::HideCursorAndPark { x: self.park.0, y: self.park.1 });
         self.settle = Some((self.park, now_ms + SETTLE_MS));
         self.target = Target::Remote;
@@ -466,13 +546,16 @@ impl Router {
         });
     }
 
-    fn go_local(&mut self, returned_at: Option<u16>, reason: Reason, now_ms: u64, d: &mut Decision) {
+    fn go_local(&mut self, returned_at: Option<(Edge, u16)>, reason: Reason, now_ms: u64, d: &mut Decision) {
         if self.accepting.is_some() {
             d.actions.push(Action::Send(Msg::Leave));
         }
         self.orphan_remote();
         let p = match returned_at {
-            Some(f) => self.point_on_edge(f),
+            Some((e, f)) => {
+                self.rearm_edge = e;
+                self.point_on_edge(e, f)
+            }
             None => self.saved_local_pos,
         };
         self.last_pos = p;
@@ -528,7 +611,7 @@ mod tests {
         let d = to_remote_by_edge(&mut r);
         assert!(d.swallow);
         assert_eq!(r.target(), Target::Remote);
-        assert_eq!(sent(&d), vec![Msg::Enter { edge: Edge::Left, pos: 32797, warp: true }]);
+        assert_eq!(sent(&d), vec![Msg::Enter { screen: 1, edge: Edge::Left, pos: 32797, warp: true }]);
         assert!(d.actions.contains(&Action::HideCursorAndPark { x: 960, y: 540 }));
         // motion becomes deltas from the park point; warp echo ignored
         assert!(sent(&r.handle(Input::MouseMove { x: 960, y: 540 }, 1001)).is_empty());
@@ -652,7 +735,7 @@ mod tests {
         let d = key(&mut r, u::SPACE, KeyAction::Down);
         assert!(d.swallow);
         assert_eq!(r.target(), Target::Remote);
-        assert!(sent(&d).contains(&Msg::Enter { edge: Edge::Left, pos: 12147, warp: false }));
+        assert!(sent(&d).contains(&Msg::Enter { screen: 1, edge: Edge::Left, pos: 0, warp: false }));
         assert!(d.actions.contains(&Action::ReleaseLocalKeys(vec![u::LEFT_CTRL, u::LEFT_ALT])));
         // hotkey key release and auto-repeat are swallowed and not forwarded
         assert!(sent(&key(&mut r, u::SPACE, KeyAction::Down)).is_empty());
@@ -747,5 +830,71 @@ mod tests {
             t += 1000;
         }
         assert!(r.keys.is_empty() && r.buttons.is_empty());
+    }
+
+    /// PC 1920x1080; Mac A to the right (top-aligned, 1440x900); Mac B right
+    /// of A; Mac C above the PC's right half.
+    fn three_macs() -> Router {
+        use crate::layout::{LRect, Layout, Screen};
+        let mut l = Layout::pc_only(1920.0, 1080.0);
+        for (id, x, y) in [("a", 1920.0, 0.0), ("b", 3360.0, 0.0), ("c", 960.0, -900.0)] {
+            l.screens.push(Screen { id: Some(id.into()), rect: LRect { x, y, w: 1440.0, h: 900.0 }, online: true });
+        }
+        let mut r = Router::new(RouterConfig { layout: l, ..RouterConfig::default() }, SCREEN);
+        r.handle(Input::RemoteStatus { accepting: true }, 0);
+        r
+    }
+
+    #[test]
+    fn arrangement_picks_the_mac_at_that_edge() {
+        let mut r = three_macs();
+        // right edge below Mac A's bottom (y > 900): nothing there
+        r.handle(Input::MouseMove { x: 1000, y: 1000 }, 1000);
+        r.handle(Input::MouseMove { x: 1919, y: 1000 }, 1000);
+        assert_eq!(r.target(), Target::Local);
+        // right edge at y=450 -> Mac A, left edge, halfway down
+        r.handle(Input::MouseMove { x: 1000, y: 450 }, 1000);
+        let d = r.handle(Input::MouseMove { x: 1919, y: 450 }, 1000);
+        assert_eq!(r.remote_screen(), Some(1));
+        assert!(matches!(sent(&d)[..], [Msg::Enter { screen: 1, edge: Edge::Left, pos, warp: true }] if (pos as i32 - 32768).abs() < 200));
+        // A -> B through A's right edge: no trip through the PC
+        let d = r.handle(Input::RemoteReturned { edge: Edge::Right, pos: 10000 }, 1100);
+        assert_eq!(r.remote_screen(), Some(2));
+        assert_eq!(sent(&d), vec![Msg::Enter { screen: 2, edge: Edge::Left, pos: 10000, warp: true }]);
+        assert!(d.actions.contains(&Action::ScreenChanged { screen: 2 }));
+        // B's right edge leads nowhere: B gets the pointer back at that edge
+        let d = r.handle(Input::RemoteReturned { edge: Edge::Right, pos: 500 }, 1200);
+        assert_eq!(r.remote_screen(), Some(2));
+        assert_eq!(sent(&d), vec![Msg::Enter { screen: 2, edge: Edge::Right, pos: 500, warp: true }]);
+        // B -> A -> PC at the same height
+        r.handle(Input::RemoteReturned { edge: Edge::Left, pos: 32768 }, 1300);
+        let d = r.handle(Input::RemoteReturned { edge: Edge::Left, pos: 32768 }, 1400);
+        assert_eq!(r.target(), Target::Local);
+        assert!(d.actions.iter().any(|a| matches!(a, Action::ShowCursorAt { x: 1917, y } if (*y - 450).abs() <= 1)));
+    }
+
+    #[test]
+    fn arrangement_top_half_and_offline_macs() {
+        let mut r = three_macs();
+        // top edge, left half: nothing; right half: Mac C
+        r.handle(Input::MouseMove { x: 500, y: 300 }, 1000);
+        r.handle(Input::MouseMove { x: 500, y: 0 }, 1000);
+        assert_eq!(r.target(), Target::Local);
+        r.handle(Input::MouseMove { x: 1440, y: 300 }, 1000);
+        let d = r.handle(Input::MouseMove { x: 1440, y: 0 }, 1000);
+        assert!(matches!(sent(&d)[..], [Msg::Enter { screen: 3, edge: Edge::Bottom, pos, .. }] if (pos as i32 - 65535 / 3).abs() < 200));
+        // C back down at its middle (x = 960 + 720) -> PC top edge at x=1680
+        let d = r.handle(Input::RemoteReturned { edge: Edge::Bottom, pos: 32768 }, 1100);
+        assert!(d.actions.iter().any(|a| matches!(a, Action::ShowCursorAt { x, y: 2 } if (*x - 1680).abs() <= 1)));
+        // Mac A offline: the right edge does nothing
+        r.handle(Input::ScreenOnline { screen: 1, online: false }, 2000);
+        r.handle(Input::MouseMove { x: 1000, y: 450 }, 3000);
+        r.handle(Input::MouseMove { x: 1919, y: 450 }, 3000);
+        assert_eq!(r.target(), Target::Local);
+        // the hotkey goes to the last Mac used (C), and C dropping returns local
+        let d = r.handle(Input::Toggle, 3100);
+        assert!(matches!(sent(&d)[..], [Msg::Enter { screen: 3, warp: false, .. }]));
+        r.handle(Input::ScreenOnline { screen: 3, online: false }, 3200);
+        assert_eq!(r.target(), Target::Local);
     }
 }

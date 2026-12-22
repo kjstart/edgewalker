@@ -67,9 +67,17 @@ pub struct Receiver {
     last_click: Option<(u8, u64, f64, f64, u8)>,
     click_count: [u8; (MAX_BUTTON + 1) as usize],
     last_rx_ms: u64,
+    /// Where the pointer may leave: (edge, from, to) as fractions of that
+    /// edge. None = only through the edge it entered by (single screen).
+    exits: Option<Vec<(Edge, f64, f64)>>,
 }
 
 impl Receiver {
+    /// Set where the pointer may leave this screen (see `layout::exits`).
+    pub fn set_exits(&mut self, exits: Option<Vec<(Edge, f64, f64)>>) {
+        self.exits = exits;
+    }
+
     /// Change the pointer scale (Mac points per controller pixel) live.
     pub fn set_scale(&mut self, scale: f64) {
         self.cfg.scale = scale;
@@ -88,6 +96,7 @@ impl Receiver {
             last_click: None,
             click_count: [1; (MAX_BUTTON + 1) as usize],
             last_rx_ms: 0,
+            exits: None,
         }
     }
 
@@ -192,7 +201,7 @@ impl Receiver {
             }
             Msg::ReleaseAll => self.release_all(&mut o),
             _ if !self.accepting => {}
-            Msg::Enter { edge, pos, warp } => {
+            Msg::Enter { edge, pos, warp, .. } => {
                 self.release_all(&mut o);
                 self.active = true;
                 self.edge = edge;
@@ -215,15 +224,24 @@ impl Receiver {
                 let b = self.bounds;
                 let nx = self.pos.0 + dx as f64 * self.cfg.scale;
                 let ny = self.pos.1 + dy as f64 * self.cfg.scale;
-                let out = match self.edge {
-                    Edge::Left => nx < b.x,
-                    Edge::Right => nx > b.x + b.w - 1.0,
-                    Edge::Top => ny < b.y,
-                    Edge::Bottom => ny > b.y + b.h - 1.0,
-                };
+                // Edge crossed (the one overshot most, at a corner).
+                let over = [
+                    (Edge::Left, b.x - nx),
+                    (Edge::Right, nx - (b.x + b.w - 1.0)),
+                    (Edge::Top, b.y - ny),
+                    (Edge::Bottom, ny - (b.y + b.h - 1.0)),
+                ];
+                let crossed = over.iter().filter(|(_, d)| *d > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, _)| *e);
                 self.pos = (nx.clamp(b.x, b.x + b.w - 1.0), ny.clamp(b.y, b.y + b.h - 1.0));
-                if out && self.buttons == 0 {
-                    o.reply.push(Msg::Returned { edge: self.edge, pos: self.frac(self.edge) });
+                let out = crossed.filter(|e| match &self.exits {
+                    None => *e == self.edge,
+                    Some(x) => {
+                        let f = self.frac(*e) as f64 / 65535.0;
+                        x.iter().any(|(xe, lo, hi)| xe == e && f >= *lo && f <= *hi)
+                    }
+                });
+                if let (Some(edge), 0) = (out, self.buttons) {
+                    o.reply.push(Msg::Returned { edge, pos: self.frac(edge) });
                     self.release_all(&mut o);
                     self.active = false;
                     return o;
@@ -306,13 +324,13 @@ mod tests {
         r
     }
     fn enter(r: &mut Receiver) -> Output {
-        r.handle(Msg::Enter { edge: Edge::Left, pos: 65535, warp: true }, 0, (700.0, 400.0))
+        r.handle(Msg::Enter { screen: 1, edge: Edge::Left, pos: 65535, warp: true }, 0, (700.0, 400.0))
     }
 
     #[test]
     fn nothing_injected_unless_accepting_and_entered() {
         let mut r = Receiver::new(ReceiverConfig::default(), B);
-        assert!(r.handle(Msg::Enter { edge: Edge::Left, pos: 0, warp: true }, 0, (0.0, 0.0)).inject.is_empty());
+        assert!(r.handle(Msg::Enter { screen: 1, edge: Edge::Left, pos: 0, warp: true }, 0, (0.0, 0.0)).inject.is_empty());
         assert!(r.handle(Msg::Key { usage: 4, action: KeyAction::Down }, 0, (0.0, 0.0)).inject.is_empty());
         r.set_accepting(true);
         assert!(r.handle(Msg::Key { usage: 4, action: KeyAction::Down }, 0, (0.0, 0.0)).inject.is_empty(), "not entered");
@@ -342,7 +360,7 @@ mod tests {
     #[test]
     fn hotkey_entry_keeps_pointer() {
         let mut r = rx();
-        let o = r.handle(Msg::Enter { edge: Edge::Left, pos: 0, warp: false }, 0, (700.0, 400.0));
+        let o = r.handle(Msg::Enter { screen: 1, edge: Edge::Left, pos: 0, warp: false }, 0, (700.0, 400.0));
         assert_eq!(o.inject, vec![Inject::MoveTo { x: 700.0, y: 400.0, drag: None }]);
     }
 
@@ -418,5 +436,25 @@ mod tests {
         assert_eq!(o.inject.len(), 1);
         assert_eq!(o.reply, vec![Msg::Status { accepting: false, width: 1512, height: 982 }]);
         assert!(r.handle(Msg::Key { usage: 0x05, action: KeyAction::Down }, 1600, (0.0, 0.0)).inject.is_empty());
+    }
+
+    #[test]
+    fn leaves_only_where_a_neighbor_shares_the_edge() {
+        let mut r = Receiver::new(ReceiverConfig::default(), Bounds { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 });
+        r.set_accepting(true);
+        // neighbors: whole left edge, right edge top half
+        r.set_exits(Some(vec![(Edge::Left, 0.0, 1.0), (Edge::Right, 0.0, 0.5)]));
+        r.handle(Msg::Enter { screen: 1, edge: Edge::Left, pos: 65535 / 4, warp: true }, 0, (0.0, 0.0));
+        // to the right edge at y=200 (top half): leaves through Right
+        let o = r.handle(Msg::MouseMove { dx: 2000, dy: 0 }, 1, (0.0, 0.0));
+        assert!(matches!(o.reply[..], [Msg::Returned { edge: Edge::Right, .. }]));
+        // re-enter at the right edge, bottom half: pushing right does nothing
+        r.handle(Msg::Enter { screen: 1, edge: Edge::Right, pos: 60000, warp: true }, 2, (0.0, 0.0));
+        assert!(r.handle(Msg::MouseMove { dx: 50, dy: 0 }, 3, (0.0, 0.0)).reply.is_empty());
+        // top edge has no neighbor
+        assert!(r.handle(Msg::MouseMove { dx: 0, dy: -5000 }, 4, (0.0, 0.0)).reply.is_empty());
+        // left edge leaves
+        let o = r.handle(Msg::MouseMove { dx: -5000, dy: 0 }, 5, (0.0, 0.0));
+        assert!(matches!(o.reply[..], [Msg::Returned { edge: Edge::Left, pos: 0 }]));
     }
 }
