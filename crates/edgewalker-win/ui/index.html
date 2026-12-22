@@ -217,6 +217,10 @@
         <div class="label">Switch now<small id="switchHint"></small></div>
         <button class="btn" id="switchNow">Switch</button>
       </div>
+      <div class="row">
+        <div class="label">Start with Windows<small>Runs in the notification area when you sign in.</small></div>
+        <button class="toggle" role="switch" id="autostart" aria-label="Start with Windows"></button>
+      </div>
     </div>
   </section>
 
@@ -336,6 +340,7 @@ let S = null;
 function show(page) {
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== page);
   if (page === "home") layout(); // positions need the stage to be visible
+  fit();
   document.querySelectorAll("nav button[data-page]").forEach(b => {
     if (b.dataset.page === page) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
@@ -383,7 +388,14 @@ document.querySelectorAll(".slot").forEach(s => s.onclick = () => send("set", { 
 const EDGE_TEXT = { Left: "Mac is to the left", Right: "Mac is to the right", Top: "Mac is above", Bottom: "Mac is below" };
 const kbd = combo => `<span class="combo">` + combo.split("+").map(k => `<kbd>${k.trim().replace(/[<>&]/g, "")}</kbd>`).join(" + ") + `</span>`;
 
+// Ask the host window to grow so the visible page needs no scrollbar.
+function fit() {
+  const m = document.querySelector("main");
+  requestAnimationFrame(() => send("fit", { value: m.scrollHeight }));
+}
+
 function render(s) {
+  const first = !S;
   S = s;
   $("pcName").textContent = s.computerName; $("pcName2").textContent = s.computerName;
   $("edgeText").textContent = EDGE_TEXT[s.edge] || "";
@@ -405,6 +417,7 @@ function render(s) {
   if (document.activeElement !== $("macH")) $("macH").value = s.macHeight;
 
   $("swap").setAttribute("aria-checked", s.swapAltWin);
+  $("autostart").setAttribute("aria-checked", !!s.autostart);
   if (!recording) { $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey); }
 
   $("pairLede").textContent = s.paired
@@ -415,15 +428,17 @@ function render(s) {
   $("pairBtn").textContent = s.paired ? "Pair a different Mac" : "Pair a Mac";
   $("pairBtn").disabled = s.pairing;
   $("forgetBtn").hidden = !s.paired;
-  $("guide").hidden = !s.pairing;
+  if ($("guide").hidden !== !s.pairing) { $("guide").hidden = !s.pairing; if (!first) fit(); }
 
   $("ver").textContent = s.version; $("logPath").textContent = s.logPath;
   layout();
+  if (first) fit();
 }
 
 // controls
 $("enabled").onclick = () => send("set", { key: "enabled", value: !(S && S.enabled) });
 $("switchNow").onclick = () => send("switch");
+$("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });
 $("swap").onclick = () => send("set", { key: "swapAltWin", value: !(S && S.swapAltWin) });
 $("invertWheel").onclick = () => send("set", { key: "invertWheel", value: !(S && S.invertWheel) });
 function numberSetting(input, range, key, min, max) {

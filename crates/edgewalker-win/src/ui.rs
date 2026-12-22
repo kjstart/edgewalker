@@ -122,11 +122,13 @@ fn create() -> windows::core::Result<()> {
         RegisterClassW(&wc); // fails harmlessly when already registered
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
         let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Edgewalker"), style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(hinst.into()), None)?;
-        // 820 x 600 at 100 %, scaled for the monitor.
+        // 960 x 800 at 100 %, scaled for the monitor and kept inside the work
+        // area; the page then grows the height to fit (see `fit_height`).
         let dpi = GetDpiForWindow(h).max(96) as i32;
-        let (w, hgt) = (820 * dpi / 96, 600 * dpi / 96);
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let w = (960 * dpi / 96).min(wa.right - wa.left);
+        let hgt = (800 * dpi / 96).min(wa.bottom - wa.top);
         let x = wa.left + ((wa.right - wa.left) - w) / 2;
         let y = wa.top + ((wa.bottom - wa.top) - hgt) / 2;
         let _ = SetWindowPos(h, None, x, y, w, hgt, SWP_NOZORDER);
@@ -197,6 +199,12 @@ fn create() -> windows::core::Result<()> {
 
 fn on_message(v: serde_json::Value) {
     let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+    if cmd == "fit" {
+        if let Some(px) = v.get("value").and_then(|x| x.as_f64()) {
+            fit_height(px);
+        }
+        return;
+    }
     if cmd == "ready" {
         push_state();
         if let Some(p) = PENDING_PAGE.with(|p| p.borrow_mut().take()) {
@@ -205,6 +213,33 @@ fn on_message(v: serde_json::Value) {
         return;
     }
     crate::app::on_ui_command(cmd, v.get("key").and_then(|k| k.as_str()), v.get("value"));
+}
+
+/// Grow the window so the client area is at least `css_px` tall (page
+/// content height), within the monitor's work area. Never shrinks it.
+fn fit_height(css_px: f64) {
+    let Some(h) = UI.with(|u| u.borrow().as_ref().map(|u| u.hwnd)) else { return };
+    unsafe {
+        if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+            return;
+        }
+        let dpi = GetDpiForWindow(h).max(96) as f64;
+        let need = (css_px * dpi / 96.0).ceil() as i32;
+        let (mut cr, mut wr) = (RECT::default(), RECT::default());
+        let _ = GetClientRect(h, &mut cr);
+        let _ = GetWindowRect(h, &mut wr);
+        let extra = need - (cr.bottom - cr.top);
+        if extra <= 0 {
+            return;
+        }
+        let mon = windows::Win32::Graphics::Gdi::MonitorFromWindow(h, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST);
+        let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO { cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32, ..Default::default() };
+        let _ = windows::Win32::Graphics::Gdi::GetMonitorInfoW(mon, &mut mi);
+        let wa = mi.rcWork;
+        let height = (wr.bottom - wr.top + extra).min(wa.bottom - wa.top);
+        let top = wr.top.min(wa.bottom - height).max(wa.top);
+        let _ = SetWindowPos(h, None, wr.left, top, wr.right - wr.left, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 fn resize(h: HWND) {

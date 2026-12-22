@@ -581,6 +581,41 @@ fn open_ui_ok(page: Option<&str>) -> bool {
     }
 }
 
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("Edgewalker");
+
+fn run_command() -> Option<String> {
+    std::env::current_exe().ok().map(|p| format!("\"{}\"", p.display()))
+}
+
+/// True when Windows starts this very exe at sign-in.
+fn autostart_enabled() -> bool {
+    use windows::Win32::System::Registry::*;
+    let mut buf = [0u16; 1024];
+    let mut n = (buf.len() * 2) as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut n)) };
+    if r.is_err() {
+        return false;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let v = String::from_utf16_lossy(&buf[..len]);
+    run_command().is_some_and(|c| c.eq_ignore_ascii_case(&v))
+}
+
+fn set_autostart(on: bool) {
+    use windows::Win32::System::Registry::*;
+    let r = unsafe {
+        if on {
+            let Some(cmd) = run_command() else { return };
+            let wcmd = wide(&cmd);
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, REG_SZ.0, Some(wcmd.as_ptr() as *const _), (wcmd.len() * 2) as u32)
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE)
+        }
+    };
+    log(&format!("start with Windows: {} ({:?})", if on { "on" } else { "off" }, r));
+}
+
 /// Snapshot for the app window.
 pub fn ui_state() -> Option<serde_json::Value> {
     with_app(|a| {
@@ -604,6 +639,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "switchHotkey": s.switch_hotkey,
             "panicHotkey": s.panic_hotkey,
             "logPath": crate::logfile::path().display().to_string(),
+            "autostart": autostart_enabled(),
         })
     })
 }
@@ -661,6 +697,11 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
                     log(&format!("hotkey {} set to {combo}", key.unwrap_or("")));
                     rebuild_router();
                 }
+            }
+        }
+        ("set", Some("autostart")) => {
+            if let Some(on) = flag {
+                set_autostart(on);
             }
         }
         ("recordHotkeys", _) => {
