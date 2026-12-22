@@ -474,6 +474,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut last_param_poll = Instant::now();
     let mut cur_interval_ms: Option<f64> = None;
     let mut warned_others = false;
+    // Macs forgotten here that are still connected at the Bluetooth level.
+    // Pairing skips them until they disconnect, so "Pair" waits for a new Mac
+    // instead of taking back the one just forgotten.
+    let mut forgotten: std::collections::HashSet<String> = Default::default();
 
     // Notifications are queued without waiting for each one (waiting cost
     // a connection interval per report); at most MAX_INFLIGHT motion
@@ -523,7 +527,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         }
         // ---- tray commands
         if FORGET.swap(false, Ordering::SeqCst) {
-            p.hosts.clear();
+            forgotten.extend(p.hosts.drain(..));
             devs.clear();
             connected = None;
             clients = None;
@@ -546,6 +550,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             match &cmd {
                 HostCmd::Forget(id) => {
                     p.hosts.retain(|h| h != id);
+                    forgotten.insert(id.clone());
                     devs.remove(id);
                     log(format!("forgot paired Mac {}", names.get(id).cloned().unwrap_or_else(|| id.clone())));
                     if connected.as_ref().is_some_and(|(c, _)| c == id) {
@@ -563,9 +568,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         if dirty.swap(false, Ordering::SeqCst) || connected.as_ref().is_some_and(|(_, d)| d.as_ref().is_some_and(|d| d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Disconnected))) {
             clients = None;
             let subs = subscribed_ids(&pubd.chars.keyboard);
+            forgotten.retain(|id| subs.contains(id));
             // Pairing: the first new host that subscribed to everything is added.
             if PAIRING.load(Ordering::SeqCst) {
-                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && fully_subscribed(&pubd.chars, id, p.pointer_mode)).cloned() {
+                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id, p.pointer_mode)).cloned() {
                     log(format!("remembering paired Mac {id} ({} paired now)", p.hosts.len() + 1));
                     PAIRING.store(false, Ordering::SeqCst);
                     p.hosts.push(id.clone());
