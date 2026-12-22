@@ -153,6 +153,19 @@
     border-bottom: 1px solid var(--text-2); background: var(--surface-2); color: var(--text); font: inherit;
   }
   .unit { color: var(--text-2); font-size: 12px; width: 24px; }
+  /* which paired computer the settings below apply to */
+  .picker { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+  .picker button, .seg button {
+    all: unset; padding: 6px 14px; border-radius: 16px; border: 1px solid var(--stroke);
+    background: var(--surface); color: var(--text); cursor: default; white-space: nowrap;
+  }
+  .picker button:hover, .seg button:hover { background: var(--surface-2); }
+  .picker button[aria-pressed="true"], .seg button[aria-pressed="true"] {
+    background: var(--indigo); border-color: var(--indigo); color: #fff;
+  }
+  .picker button .off { opacity: .7; font-size: 12px; margin-left: 6px; }
+  .seg { display: flex; gap: 6px; }
+  .seg button { border-radius: 5px; }
   .note { color: var(--text-2); font-size: 12px; margin: 8px 2px 0; }
 
   ol.steps { margin: 0; padding: 4px 16px 8px 40px; }
@@ -231,32 +244,43 @@
   <!-- Pointer -->
   <section id="pointer" hidden>
     <h1>Pointer</h1>
-    <p class="lede">The Mac follows this PC's pointer as an absolute position, so macOS tracking speed does not apply here.</p>
-    <div class="panel">
-      <div class="row">
-        <div class="label">Speed on the Mac<small>Mac points moved per pixel on this PC.</small></div>
-        <input type="range" id="scaleRange" min="0.1" max="1.5" step="0.01" aria-label="Speed on the Mac">
-        <input type="number" id="scale" min="0.05" max="5" step="0.01" aria-label="Speed value">
-        <span class="unit">×</span>
+    <p class="lede">Each paired computer has its own settings. The pointer there follows this PC's pointer as an absolute position, so its own tracking speed does not apply.</p>
+    <div class="picker" id="pickPointer" aria-label="Computer"></div>
+    <p class="note" id="noHostPointer" hidden>Pair a computer first; its settings appear here.</p>
+    <div id="hostPointer">
+      <div class="panel">
+        <div class="row">
+          <div class="label">Type<small>Sets the key mapping and the display size units.</small></div>
+          <div class="seg" id="kind"><button data-kind="mac">Mac</button><button data-kind="windows">Windows PC</button></div>
+        </div>
+        <div class="row">
+          <div class="label">Speed<small id="scaleHint">Points moved there per pixel on this PC.</small></div>
+          <input type="range" id="scaleRange" min="0.1" max="1.5" step="0.01" aria-label="Speed">
+          <input type="number" id="scale" min="0.05" max="5" step="0.01" aria-label="Speed value">
+          <span class="unit">×</span>
+        </div>
+        <div class="row">
+          <div class="label">Reverse scrolling</div>
+          <button class="toggle" role="switch" id="invertWheel" aria-label="Reverse scrolling"></button>
+        </div>
       </div>
+      <h2>Display</h2>
+      <div class="panel">
+        <div class="row">
+          <div class="label"><span id="sizeTitle">Size in points</span><small id="sizeHint"></small></div>
+          <input type="number" id="macW" min="480" max="8000" step="1" aria-label="Display width">
+          <span class="unit">×</span>
+          <input type="number" id="macH" min="480" max="5000" step="1" aria-label="Display height">
+        </div>
+      </div>
+    </div>
+    <h2>All computers</h2>
+    <div class="panel">
       <div class="row">
         <div class="label">Update interval<small>Time between pointer updates. 16 ms is smoothest on most Macs; raise it if the pointer lags behind.</small></div>
         <input type="range" id="intervalRange" min="15" max="30" step="0.5" aria-label="Update interval">
         <input type="number" id="interval" min="15" max="50" step="0.5" aria-label="Interval value">
         <span class="unit">ms</span>
-      </div>
-      <div class="row">
-        <div class="label">Reverse scrolling<small>Applies after Edgewalker restarts.</small></div>
-        <button class="toggle" role="switch" id="invertWheel" aria-label="Reverse scrolling"></button>
-      </div>
-    </div>
-    <h2>Mac display</h2>
-    <div class="panel">
-      <div class="row">
-        <div class="label">Size in points<small>On the Mac: System Settings › Displays, the “looks like” size. Applies after Edgewalker restarts.</small></div>
-        <input type="number" id="macW" min="640" max="8000" step="1" aria-label="Mac width">
-        <span class="unit">×</span>
-        <input type="number" id="macH" min="480" max="5000" step="1" aria-label="Mac height">
       </div>
     </div>
   </section>
@@ -264,12 +288,16 @@
   <!-- Keyboard -->
   <section id="keyboard" hidden>
     <h1>Keyboard</h1>
-    <p class="lede">Keys are sent by position, so the Mac's own keyboard layout decides the characters.</p>
-    <div class="panel">
+    <p class="lede">Keys are sent by position, so each computer's own keyboard layout decides the characters.</p>
+    <div class="picker" id="pickKeyboard" aria-label="Computer"></div>
+    <div class="panel" id="hostKeyboard">
       <div class="row">
-        <div class="label">Alt acts as Command, Win as Option<small>Matches where the keys sit on a Mac keyboard.</small></div>
-        <button class="toggle" role="switch" id="swap" aria-label="Alt acts as Command"></button>
+        <div class="label" id="swapLabel">Alt acts as Command, Win as Option<small>Matches where the keys sit on a Mac keyboard.</small></div>
+        <button class="toggle" role="switch" id="swap" aria-label="Swap Alt and Win"></button>
       </div>
+    </div>
+    <h2>All computers</h2>
+    <div class="panel">
       <div class="row">
         <div class="label">Switch between computers</div>
         <span id="kSwitch" class="combo"></span>
@@ -550,15 +578,9 @@ function render(s) {
   $("enabled").setAttribute("aria-checked", s.enabled);
   $("switchNow").disabled = !s.connected || !s.enabled;
 
-  if (document.activeElement !== $("scale")) $("scale").value = s.pointerScale;
-  $("scaleRange").value = s.pointerScale;
   if (document.activeElement !== $("interval")) $("interval").value = s.intervalMs;
   $("intervalRange").value = s.intervalMs;
-  $("invertWheel").setAttribute("aria-checked", s.invertWheel);
-  if (document.activeElement !== $("macW")) $("macW").value = s.macWidth;
-  if (document.activeElement !== $("macH")) $("macH").value = s.macHeight;
-
-  $("swap").setAttribute("aria-checked", s.swapAltWin);
+  renderHost();
   $("autostart").setAttribute("aria-checked", !!s.autostart);
   if (!recording) { $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey); }
 
@@ -582,17 +604,62 @@ function render(s) {
 $("enabled").onclick = () => send("set", { key: "enabled", value: !(S && S.enabled) });
 $("switchNow").onclick = () => send("switch");
 $("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });
-$("swap").onclick = () => send("set", { key: "swapAltWin", value: !(S && S.swapAltWin) });
-$("invertWheel").onclick = () => send("set", { key: "invertWheel", value: !(S && S.invertWheel) });
+$("swap").onclick = () => { const h = selHost(); if (h) { hostSet("swapAltWin", !h.swapAltWin); renderHost(); } };
+$("invertWheel").onclick = () => { const h = selHost(); if (h) { hostSet("invertWheel", !h.invertWheel); renderHost(); } };
 function numberSetting(input, range, key, min, max) {
   const commit = v => { v = Number(v); if (Number.isFinite(v) && v >= min && v <= max) send("set", { key, value: v }); };
   if (range) range.oninput = () => { input.value = range.value; commit(range.value); };
   input.onchange = () => commit(input.value);
 }
-numberSetting($("scale"), $("scaleRange"), "pointerScale", 0.05, 5);
 numberSetting($("interval"), $("intervalRange"), "intervalMs", 15, 50);
-numberSetting($("macW"), null, "macWidth", 640, 8000);
-numberSetting($("macH"), null, "macHeight", 480, 5000);
+
+// Settings of one paired computer: the one picked on Pointer / Keyboard.
+let sel = null;
+const selHost = () => (S && S.macs || []).find(m => m.id === sel);
+const hostSet = (key, v) => { const h = selHost(); if (h) { h[key] = v; send("host", { key, value: { id: h.id, v } }); } };
+function renderPicker(el, macs) {
+  const sig = JSON.stringify(macs.map(m => [m.id, m.name, m.online, m.id === sel]));
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  el.innerHTML = macs.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === sel}">${esc(m.name)}${m.online ? "" : `<span class="off">offline</span>`}</button>`).join("");
+}
+function renderHost() {
+  const macs = S.macs || [];
+  if (!macs.some(m => m.id === sel)) sel = (macs.find(m => m.active) || macs[0] || {}).id || null;
+  renderPicker($("pickPointer"), macs);
+  renderPicker($("pickKeyboard"), macs);
+  const h = selHost();
+  $("hostPointer").hidden = !h; $("hostKeyboard").hidden = !h; $("noHostPointer").hidden = !!h;
+  $("pickPointer").hidden = macs.length < 2; $("pickKeyboard").hidden = macs.length < 2;
+  if (!h) return;
+  const win = h.kind === "windows";
+  $("kind").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.kind === h.kind));
+  if (document.activeElement !== $("scale")) $("scale").value = h.pointerScale;
+  $("scaleRange").value = h.pointerScale;
+  $("scaleHint").textContent = win ? "Pixels moved there per pixel on this PC." : "Points moved there per pixel on this PC.";
+  $("invertWheel").setAttribute("aria-checked", h.invertWheel);
+  $("sizeTitle").textContent = win ? "Size in scaled pixels" : "Size in points";
+  $("sizeHint").textContent = win ? "On that PC: Settings › Display, the resolution divided by the scale (3840 × 2160 at 150% is 2560 × 1440)."
+    : "On the Mac: System Settings › Displays, the “looks like” size.";
+  if (document.activeElement !== $("macW")) $("macW").value = h.width;
+  if (document.activeElement !== $("macH")) $("macH").value = h.height;
+  $("swap").setAttribute("aria-checked", h.swapAltWin);
+  $("swapLabel").innerHTML = win ? "Swap Alt and Win<small>Off sends each key as it is, which suits a Windows PC.</small>"
+    : "Alt acts as Command, Win as Option<small>Matches where the keys sit on a Mac keyboard.</small>";
+}
+for (const id of ["pickPointer", "pickKeyboard"]) $(id).addEventListener("click", e => {
+  const b = e.target.closest("button[data-id]");
+  if (b) { sel = b.dataset.id; renderHost(); fit(); }
+});
+$("kind").addEventListener("click", e => { const b = e.target.closest("button[data-kind]"); if (b) { hostSet("kind", b.dataset.kind); const h = selHost(); if (h) h.swapAltWin = b.dataset.kind === "mac"; renderHost(); } });
+function hostNumber(input, range, key, min, max) {
+  const commit = v => { v = Number(v); if (Number.isFinite(v) && v >= min && v <= max) hostSet(key, v); };
+  if (range) range.oninput = () => { input.value = range.value; commit(range.value); };
+  input.onchange = () => commit(input.value);
+}
+hostNumber($("scale"), $("scaleRange"), "pointerScale", 0.05, 5);
+hostNumber($("macW"), null, "width", 480, 8000);
+hostNumber($("macH"), null, "height", 480, 5000);
 $("pairBtn").onclick = () => send("pair");
 
 // Paired Macs: one row each.

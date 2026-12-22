@@ -359,7 +359,6 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
 }
 
 /// Live pointer scale (f64 bits), changed from the tray.
-pub static SCALE_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3FF0_0000_0000_0000);
 
 /// Live pointer report period in ms (f64 bits), changed from the tray.
 /// 0 = use the start-up value. Never below MIN_REPORT_INTERVAL_MS.
@@ -381,8 +380,26 @@ pub fn set_report_interval(ms: f64) {
     INTERVAL_BITS.store(ms.to_bits(), Ordering::Relaxed);
 }
 
-pub fn set_pointer_scale(v: f64) {
-    SCALE_BITS.store(v.to_bits(), Ordering::Relaxed);
+/// Per paired computer: display size, pointer scale, reverse scrolling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostParams {
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    pub invert_wheel: bool,
+}
+static HOST_PARAMS: Mutex<Option<std::collections::HashMap<String, HostParams>>> = Mutex::new(None);
+static HOST_PARAMS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_host_params(m: std::collections::HashMap<String, HostParams>) {
+    if let Ok(mut g) = HOST_PARAMS.lock() {
+        *g = Some(m);
+        HOST_PARAMS_GEN.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn host_params(id: &str) -> Option<HostParams> {
+    HOST_PARAMS.lock().ok()?.as_ref()?.get(id).copied()
 }
 
 fn lookup_clients(c: &Chars, host: &str, mode: PointerMode) -> Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> {
@@ -481,8 +498,8 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut last_done: Option<Instant> = None;
     let (mut st_done_n, mut st_done_gaps) = (0u64, 0u64);
     let mut clients: Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> = None;
-    let mut scale_bits = p.pointer_scale.to_bits();
-    SCALE_BITS.store(scale_bits, Ordering::Relaxed);
+    // Which HOST_PARAMS generation the active computer's model uses.
+    let mut params_gen = u64::MAX;
 
     let send = |r: &Report, client: &GattSubscribedClient, inflight: &mut std::collections::VecDeque<_>, errs: &mut u64| {
         let (c, bytes, slot): (&GattLocalCharacteristic, Vec<u8>, usize) = match r {
@@ -685,12 +702,6 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             }
             inflight.pop_front();
         }
-        let sb = SCALE_BITS.load(Ordering::Relaxed);
-        if sb != scale_bits {
-            scale_bits = sb;
-            model.set_scale(f64::from_bits(sb));
-            log(format!("pointer scale -> {:.2}", f64::from_bits(sb)));
-        }
         // The router sends the pointer to a Mac: make it the one that gets
         // the reports (the previous Mac already released everything).
         let mut msg = msg;
@@ -711,6 +722,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                         last_pointer = pointers.get(&id).copied().unwrap_or((bounds.w / 2.0, bounds.h / 2.0));
                         connected = Some((id, dev));
                         clients = None;
+                        params_gen = u64::MAX;
                         (dx, dy) = (0, 0);
                         cur_interval_ms = iv;
                         last_latency = None;
@@ -731,6 +743,18 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             clients = None;
             continue;
         };
+        // The active computer's own size, speed and wheel setting.
+        let g = HOST_PARAMS_GEN.load(Ordering::SeqCst);
+        if g != params_gen {
+            params_gen = g;
+            let hp = host_params(&host_id).unwrap_or(HostParams { width: p.mac_width as f64, height: p.mac_height as f64, scale: p.pointer_scale, invert_wheel: p.invert_wheel });
+            let b = Bounds { x: 0.0, y: 0.0, w: hp.width.max(1.0), h: hp.height.max(1.0) };
+            model.set_bounds(b);
+            model.set_scale(hp.scale);
+            hid.set_screen(b, hp.invert_wheel);
+            last_pointer = (last_pointer.0.clamp(0.0, b.w - 1.0), last_pointer.1.clamp(0.0, b.h - 1.0));
+            log(format!("{}: {}x{} scale {:.2} reverse scrolling {}", names.get(&host_id).cloned().unwrap_or_default(), hp.width, hp.height, hp.scale, hp.invert_wheel));
+        }
         if clients.is_none() {
             clients = lookup_clients(&pubd.chars, &host_id, p.pointer_mode);
             if clients.is_none() {

@@ -48,6 +48,8 @@ pub struct RouterConfig {
     pub switch_hotkey: Chord,
     pub panic_hotkey: Chord,
     pub modifier_map: ModifierMap,
+    /// Key mapping per layout screen (falls back to `modifier_map`).
+    pub screen_mods: Vec<ModifierMap>,
     /// Allow switching by pushing the pointer against `remote_edge`.
     pub edge_switching: bool,
     pub rearm_distance_px: i32,
@@ -61,6 +63,7 @@ impl Default for RouterConfig {
             switch_hotkey: "Ctrl+Alt+Space".parse().unwrap(),
             panic_hotkey: "Ctrl+Alt+Backspace".parse().unwrap(),
             modifier_map: ModifierMap::pc_to_mac(),
+            screen_mods: Vec::new(),
             edge_switching: true,
             rearm_distance_px: 4,
             rearm_ms: 300,
@@ -334,7 +337,7 @@ impl Router {
                         self.keys.insert(usage, Delivered::Local);
                     }
                     Target::Remote => {
-                        let m = self.cfg.modifier_map.map(usage);
+                        let m = self.cfg.screen_mods.get(self.remote_screen).unwrap_or(&self.cfg.modifier_map).map(usage);
                         self.keys.insert(usage, Delivered::Remote(m));
                         d.swallow = true;
                         d.actions.push(Action::Send(Msg::Key { usage: m, action: KeyAction::Down }));

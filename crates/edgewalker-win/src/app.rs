@@ -407,9 +407,10 @@ fn primary_center() -> (i32, i32) {
 
 fn refresh_screen() {
     let sr = screen_rect();
+    let (w, h) = pc_size_scaled();
     let same = with_app(|a| {
         let pc = a.router.layout().screens[0].rect;
-        pc.w == (sr.right - sr.left) as f64 && pc.h == (sr.bottom - sr.top) as f64
+        pc.w == w && pc.h == h
     });
     if same == Some(false) {
         rebuild_router(); // the PC's size in the arrangement changed
@@ -657,6 +658,12 @@ pub fn ui_state() -> Option<serde_json::Value> {
                 let r = l.index_of(id).map(|i| l.screens[i].rect);
                 serde_json::json!({
                     "x": r.map(|r| r.x), "y": r.map(|r| r.y), "w": r.map(|r| r.w), "h": r.map(|r| r.h),
+                    "kind": if s.host(id).kind == edgewalker_core::config::HostKind::Windows { "windows" } else { "mac" },
+                    "width": s.host(id).width,
+                    "height": s.host(id).height,
+                    "pointerScale": s.host(id).pointer_scale,
+                    "invertWheel": s.host(id).invert_wheel,
+                    "swapAltWin": s.host(id).modifier_preset == ModifierPreset::SwapAltWin,
                     "id": id,
                     "name": s.host_names.get(id).cloned().or_else(|| h.map(|h| h.bt_name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| "Mac".into()),
                     "btName": h.map(|h| h.bt_name.clone()).unwrap_or_default(),
@@ -753,8 +760,7 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
         }
         ("set", Some("pointerScale")) => {
             let Some(v) = num.filter(|v| (0.05..=5.0).contains(v)) else { return };
-            crate::hogp::set_pointer_scale(v);
-            resize_macs(|s| s.pointer_scale = v);
+            with_app(|a| a.settings.pointer_scale = v);
         }
         ("set", Some("intervalMs")) => {
             let Some(v) = num.filter(|v| (crate::hogp::MIN_REPORT_INTERVAL_MS..=50.0).contains(v)) else { return };
@@ -766,12 +772,13 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
         }
         ("set", Some("macWidth")) | ("set", Some("macHeight")) => {
             let Some(v) = num.filter(|v| (480.0..=8000.0).contains(v)) else { return };
-            resize_macs(|s| if key == Some("macWidth") { s.mac_width = v as u32 } else { s.mac_height = v as u32 });
+            with_app(|a| if key == Some("macWidth") { a.settings.mac_width = v as u32 } else { a.settings.mac_height = v as u32 });
         }
         ("switch", _) => {
             route(Input::Toggle, false);
         }
         ("pair", _) => start_pairing_cmd(),
+        ("host", Some(k)) => on_host_setting(k, value),
         ("place", Some(id)) => {
             // Drag-and-drop on the arrangement: top-left corner in PC pixels.
             let xy = value.and_then(|v| Some([v.get("x")?.as_f64()?, v.get("y")?.as_f64()?]));
@@ -879,16 +886,67 @@ fn rebuild_router() {
     update_tray();
 }
 
-/// Change a setting that sizes the Macs in the arrangement, keep them
-/// touching their neighbors, and apply it.
-fn resize_macs(change: impl FnOnce(&mut Settings)) {
-    with_app(|a| {
-        let old = a.settings.mac_size();
-        let pc = a.router.layout().screens[0].rect;
-        change(&mut a.settings);
-        a.settings.rescale_layout(old, (pc.w, pc.h));
+/// Give the HID thread every paired computer's own size, speed and wheel.
+fn host_params_of(s: &Settings) -> std::collections::HashMap<String, crate::hogp::HostParams> {
+    s.hosts()
+        .into_iter()
+        .map(|id| {
+            let h = s.host(&id);
+            (id, crate::hogp::HostParams { width: h.width as f64, height: h.height as f64, scale: h.pointer_scale, invert_wheel: h.invert_wheel })
+        })
+        .collect()
+}
+
+/// This PC's screen in scaled pixels (the unit of the arrangement).
+fn pc_size_scaled() -> (f64, f64) {
+    let sr = screen_rect();
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() }.max(96) as f64;
+    (((sr.right - sr.left) as f64 * 96.0 / dpi).round(), ((sr.bottom - sr.top) as f64 * 96.0 / dpi).round())
+}
+
+/// Settings of one paired computer, from the app window:
+/// `{cmd: "host", key: <setting>, value: {id, v}}`.
+fn on_host_setting(key: &str, value: Option<&serde_json::Value>) {
+    let Some(id) = value.and_then(|v| v.get("id")).and_then(|v| v.as_str()).map(str::to_string) else { return };
+    let v = value.and_then(|v| v.get("v"));
+    let mut relayout = false;
+    let ok = with_app(|a| {
+        if !a.settings.hosts().contains(&id) {
+            return false;
+        }
+        let old = { let h = a.settings.host(&id); (h.width as f64, h.height as f64) };
+        let h = a.settings.host_mut(&id);
+        match (key, v) {
+            ("kind", Some(k)) => {
+                h.set_kind(if k.as_str() == Some("windows") { edgewalker_core::config::HostKind::Windows } else { edgewalker_core::config::HostKind::Mac });
+                relayout = true;
+            }
+            ("pointerScale", Some(x)) => match x.as_f64().filter(|x| (0.05..=5.0).contains(x)) {
+                Some(x) => h.pointer_scale = x,
+                None => return false,
+            },
+            ("invertWheel", Some(x)) => h.invert_wheel = x.as_bool().unwrap_or(false),
+            ("swapAltWin", Some(x)) => {
+                h.modifier_preset = if x.as_bool().unwrap_or(false) { ModifierPreset::SwapAltWin } else { ModifierPreset::Identity };
+                relayout = true;
+            }
+            ("width", Some(x)) | ("height", Some(x)) => {
+                let Some(n) = x.as_f64().filter(|n| (480.0..=8000.0).contains(n)) else { return false };
+                if key == "width" { h.width = n as u32 } else { h.height = n as u32 }
+                a.settings.resize_host(&id, old);
+                relayout = true;
+            }
+            _ => return false,
+        }
+        crate::hogp::set_host_params(host_params_of(&a.settings));
+        save_settings(a);
+        true
     });
-    rebuild_router();
+    if ok == Some(true) && relayout {
+        rebuild_router();
+    } else {
+        update_tray();
+    }
 }
 
 /// A router for the current settings and screen: Macs without a place get
@@ -896,7 +954,10 @@ fn resize_macs(change: impl FnOnce(&mut Settings)) {
 /// thread gets the same arrangement.
 fn make_router(settings: &mut Settings, hosts: &[crate::link::HostState]) -> Result<Router, String> {
     let sr = screen_rect();
-    let mut cfg = settings.router_config_for((sr.right - sr.left) as f64, (sr.bottom - sr.top) as f64)?;
+    let pc = pc_size_scaled();
+    settings.migrate_layout(((sr.right - sr.left) as f64, (sr.bottom - sr.top) as f64), pc);
+    let mut cfg = settings.router_config_for(pc.0, pc.1)?;
+    crate::hogp::set_host_params(host_params_of(settings));
     settings.fix_layout(&cfg.layout);
     for sc in cfg.layout.screens.iter_mut().skip(1) {
         sc.online = hosts.iter().any(|h| h.online && Some(&h.id) == sc.id.as_ref());
@@ -983,7 +1044,6 @@ fn on_command(id: usize) {
         }
         x if (ID_SPEED..ID_SPEED + SPEEDS.len()).contains(&x) => {
             let v = SPEEDS[x - ID_SPEED];
-            crate::hogp::set_pointer_scale(v);
             with_app(|a| {
                 a.settings.pointer_scale = v;
                 save_settings(a);
@@ -1161,7 +1221,6 @@ fn reload_live_settings() {
         if (s - a.settings.pointer_scale).abs() > 1e-9 {
             if (0.05..=5.0).contains(&s) {
                 a.settings.pointer_scale = s;
-                crate::hogp::set_pointer_scale(s);
                 log(format!("pointer_scale -> {s}"));
             } else {
                 log(format!("pointer_scale {s} ignored (allowed 0.05 – 5)"));

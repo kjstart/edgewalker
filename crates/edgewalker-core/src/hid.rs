@@ -118,6 +118,12 @@ impl HidState {
         HidState { mode, bounds, keys: Vec::new(), modifiers: 0, buttons: 0, pos: c, rel_sent: c, wheel_acc: (0, 0), invert_wheel, overflow: 0 }
     }
 
+    /// Another computer gets the reports now: its screen and wheel setting.
+    pub fn set_screen(&mut self, bounds: Bounds, invert_wheel: bool) {
+        self.bounds = bounds;
+        self.invert_wheel = invert_wheel;
+    }
+
     pub fn mode(&self) -> PointerMode {
         self.mode
     }

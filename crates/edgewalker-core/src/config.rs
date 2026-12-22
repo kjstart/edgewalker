@@ -18,6 +18,51 @@ pub enum ModifierPreset {
     Identity,
 }
 
+/// What the other computer is (sets sensible key defaults and labels).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKind {
+    Mac,
+    Windows,
+}
+
+/// Settings of one paired computer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HostSettings {
+    pub kind: HostKind,
+    /// Display size: points on a Mac ("looks like"), scaled pixels on
+    /// Windows (resolution / scale).
+    pub width: u32,
+    pub height: u32,
+    /// Its display units per pixel of this PC's pointer motion.
+    pub pointer_scale: f64,
+    pub invert_wheel: bool,
+    pub modifier_preset: ModifierPreset,
+}
+
+impl Default for HostSettings {
+    fn default() -> Self {
+        HostSettings { kind: HostKind::Mac, width: 1512, height: 982, pointer_scale: 1.0, invert_wheel: false, modifier_preset: ModifierPreset::SwapAltWin }
+    }
+}
+
+impl HostSettings {
+    pub fn set_kind(&mut self, k: HostKind) {
+        self.kind = k;
+        self.modifier_preset = match k {
+            HostKind::Mac => ModifierPreset::SwapAltWin,
+            HostKind::Windows => ModifierPreset::Identity,
+        };
+    }
+    pub fn modifier_map(&self) -> ModifierMap {
+        match self.modifier_preset {
+            ModifierPreset::SwapAltWin => ModifierMap::pc_to_mac(),
+            ModifierPreset::Identity => ModifierMap::identity(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -51,6 +96,13 @@ pub struct Settings {
     /// with this PC's screen at (0, 0), in PC pixels. A Mac's size there is
     /// its display size divided by `pointer_scale`.
     pub host_layout: std::collections::BTreeMap<String, [f64; 2]>,
+    /// Units of `host_layout`: 0 = 0.12.0 (PC physical pixels, Mac sized
+    /// by pointer travel), 1 = display units (PC scaled pixels, Mac points).
+    pub layout_units: u32,
+    /// Per paired computer (device id); missing ones take the defaults
+    /// from `mac_width`, `mac_height`, `pointer_scale`, `invert_wheel`,
+    /// `modifier_preset` (the values before 0.13).
+    pub host_settings: std::collections::BTreeMap<String, HostSettings>,
 }
 
 impl Settings {
@@ -74,26 +126,42 @@ impl Settings {
         self.hid_hosts = v;
     }
 
-    /// A Mac's size in the arrangement (PC pixels of pointer travel).
-    pub fn mac_size(&self) -> (f64, f64) {
-        let k = if self.pointer_scale > 0.0 { self.pointer_scale } else { 1.0 };
-        (self.mac_width as f64 / k, self.mac_height as f64 / k)
+    /// Settings of one paired computer (defaults if never changed).
+    pub fn host(&self, id: &str) -> HostSettings {
+        self.host_settings.get(id).cloned().unwrap_or_else(|| HostSettings {
+            kind: HostKind::Mac,
+            width: self.mac_width,
+            height: self.mac_height,
+            pointer_scale: self.pointer_scale,
+            invert_wheel: self.invert_wheel,
+            modifier_preset: self.modifier_preset,
+        })
     }
 
-    /// The arrangement for a PC screen of `pc_w` x `pc_h` pixels. Macs
-    /// without a saved place go beyond `remote_edge`, after the others.
-    /// All Macs start offline.
+    pub fn host_mut(&mut self, id: &str) -> &mut HostSettings {
+        let d = self.host(id);
+        self.host_settings.entry(id.to_string()).or_insert(d)
+    }
+
+    /// The arrangement for this PC's screen of `pc_w` x `pc_h` scaled
+    /// pixels. Every screen has its display size. Macs without a saved
+    /// place go beyond `remote_edge`, after the others. All start offline.
     pub fn layout(&self, pc_w: f64, pc_h: f64) -> Layout {
         let mut l = Layout::pc_only(pc_w, pc_h);
-        let (w, h) = self.mac_size();
         let hosts = self.hosts();
+        let size = |id: &str| {
+            let h = self.host(id);
+            (h.width as f64, h.height as f64)
+        };
         for id in &hosts {
             if let Some([x, y]) = self.host_layout.get(id) {
+                let (w, h) = size(id);
                 l.screens.push(Screen { id: Some(id.clone()), rect: LRect { x: *x, y: *y, w, h }, online: false });
             }
         }
         for id in &hosts {
             if !self.host_layout.contains_key(id) {
+                let (w, h) = size(id);
                 let rect = l.free_spot(w, h, self.remote_edge);
                 l.screens.push(Screen { id: Some(id.clone()), rect, online: false });
             }
@@ -101,16 +169,36 @@ impl Settings {
         l
     }
 
-    /// The Macs' size changed from `old` (pointer speed or display size):
-    /// move them so they keep touching what they touched. Coordinates
-    /// beyond the PC's edges scale with the Mac size; those within the
-    /// PC's span stay.
-    pub fn rescale_layout(&mut self, old: (f64, f64), pc: (f64, f64)) {
-        let new = self.mac_size();
-        let f = |v: f64, span: f64, r: f64| if v < 0.0 { v * r } else if v > span { span + (v - span) * r } else { v };
-        let (rx, ry) = (new.0 / old.0.max(1.0), new.1 / old.1.max(1.0));
-        for p in self.host_layout.values_mut() {
-            *p = [f(p[0], pc.0, rx).round(), f(p[1], pc.1, ry).round()];
+    /// Convert 0.12.0 places (PC physical pixels, Macs sized display /
+    /// pointer_scale) to display units, keeping what touched touching.
+    pub fn migrate_layout(&mut self, pc_phys: (f64, f64), pc: (f64, f64)) {
+        if self.layout_units == 0 {
+            let k = if self.pointer_scale > 0.0 { self.pointer_scale } else { 1.0 };
+            let f = |v: f64, phys: f64, new: f64| if v < 0.0 { v * k } else if v > phys { new + (v - phys) * k } else { v * new / phys.max(1.0) };
+            for p in self.host_layout.values_mut() {
+                *p = [f(p[0], pc_phys.0, pc.0).round(), f(p[1], pc_phys.1, pc.1).round()];
+            }
+            self.layout_units = 1;
+        }
+    }
+
+    /// Computer `id` changed size from `old` to its current size: keep it
+    /// touching the side facing this PC, and move whatever sits further
+    /// out on that side along with it.
+    pub fn resize_host(&mut self, id: &str, old: (f64, f64)) {
+        let h = self.host(id);
+        let (dw, dh) = (h.width as f64 - old.0, h.height as f64 - old.1);
+        let Some([x, y]) = self.host_layout.get(id).copied() else { return };
+        let left = x + old.0 <= 0.5; // left of the PC: keep its right edge
+        let above = y + old.1 <= 0.5; // above the PC: keep its bottom edge
+        for (other, p) in self.host_layout.iter_mut() {
+            let me = other == id;
+            if left && (me || p[0] < x) {
+                p[0] -= dw;
+            }
+            if above && (me || p[1] < y) {
+                p[1] -= dh;
+            }
         }
     }
 
@@ -128,6 +216,7 @@ impl Settings {
         self.hid_hosts.clear();
         self.host_names.clear();
         self.host_layout.clear();
+        self.host_settings.clear();
     }
 
     pub fn forget_host(&mut self, id: &str) {
@@ -137,6 +226,7 @@ impl Settings {
         self.hid_hosts = v;
         self.host_names.remove(id);
         self.host_layout.remove(id);
+        self.host_settings.remove(id);
     }
 }
 
@@ -158,6 +248,8 @@ impl Default for Settings {
             hid_hosts: Vec::new(),
             host_names: Default::default(),
             host_layout: Default::default(),
+            layout_units: 0,
+            host_settings: Default::default(),
         }
     }
 }
@@ -202,6 +294,10 @@ impl Settings {
             return Err("switch and panic hotkeys must differ".into());
         }
         Ok(RouterConfig {
+            screen_mods: {
+                let l = self.layout(pc_w, pc_h);
+                l.screens.iter().map(|sc| sc.id.as_ref().map(|id| self.host(id).modifier_map()).unwrap_or_else(ModifierMap::identity)).collect()
+            },
             layout: self.layout(pc_w, pc_h),
             switch_hotkey,
             panic_hotkey,
@@ -268,15 +364,45 @@ mod tests {
         assert_eq!((r("a").x, r("a").y), (1920.0, 0.0)); // remote_edge Right
         s.fix_layout(&l);
         assert_eq!(s.host_layout.get("a"), Some(&[1920.0, 0.0]));
-        // half the pointer speed: Macs twice as big, still touching
-        s.host_layout.insert("c".into(), [-3024.0, 540.0]); // left of b
+        // b (left of the PC) gets wider: keeps its right edge; c further left moves along
+        s.host_layout.insert("c".into(), [-3024.0, 540.0]);
         s.add_host("c".into());
-        s.pointer_scale = 0.5;
-        s.rescale_layout((1512.0, 982.0), (1920.0, 1080.0));
+        s.host_mut("b").width = 2000;
+        s.resize_host("b", (1512.0, 982.0));
+        assert_eq!(s.host_layout.get("b"), Some(&[-2000.0, 540.0]));
+        assert_eq!(s.host_layout.get("c"), Some(&[-3512.0, 540.0]));
         assert_eq!(s.host_layout.get("a"), Some(&[1920.0, 0.0]));
-        assert_eq!(s.host_layout.get("b"), Some(&[-3024.0, 540.0]));
-        assert_eq!(s.host_layout.get("c"), Some(&[-6048.0, 540.0]));
+        let l2 = s.layout(1920.0, 1080.0);
+        assert_eq!(l2.screens[l2.index_of("b").unwrap()].rect.w, 2000.0); // b drawn at its own size
         s.forget_host("a");
         assert!(!s.host_layout.contains_key("a"));
+    }
+
+    #[test]
+    fn per_host_settings_and_migration() {
+        let mut s = Settings::default();
+        s.pointer_scale = 0.35;
+        s.mac_width = 1920;
+        s.mac_height = 1080;
+        s.add_host("a".into());
+        s.add_host("w".into());
+        // 0.12.0 places: a right of a 2560-px-wide PC, w left of it (sizes / 0.35)
+        s.host_layout.insert("a".into(), [2560.0, 0.0]);
+        s.host_layout.insert("w".into(), [-1920.0 / 0.35, 0.0]);
+        s.migrate_layout((2560.0, 1440.0), (1707.0, 960.0));
+        assert_eq!(s.host_layout.get("a"), Some(&[1707.0, 0.0]));
+        assert_eq!(s.host_layout.get("w"), Some(&[-1920.0, 0.0]));
+        s.migrate_layout((2560.0, 1440.0), (1707.0, 960.0)); // only once
+        assert_eq!(s.host_layout.get("w"), Some(&[-1920.0, 0.0]));
+        // defaults come from the old global values; each computer has its own
+        assert_eq!(s.host("a").pointer_scale, 0.35);
+        s.host_mut("w").set_kind(HostKind::Windows);
+        s.host_mut("w").pointer_scale = 1.0;
+        assert_eq!(s.host("a").pointer_scale, 0.35);
+        assert_eq!(s.host("w").modifier_preset, ModifierPreset::Identity);
+        assert_eq!(s.host("a").modifier_preset, ModifierPreset::SwapAltWin);
+        let cfg = s.router_config().unwrap();
+        assert_eq!(cfg.screen_mods.len(), 3);
+        assert_eq!(cfg.screen_mods[2], ModifierMap::identity());
     }
 }
