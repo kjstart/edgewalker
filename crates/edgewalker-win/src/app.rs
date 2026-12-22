@@ -526,7 +526,7 @@ const WEBSITE: &str = "https://www.alvinliu.com";
 
 fn show_about() {
     let text = wide(&format!(
-        "Edgewalker {}\n\nShare this PC's keyboard and mouse with a Mac over Bluetooth.\n\n© 2026 Alvin Liu. All rights reserved.\n{WEBSITE}\n\nOpen the website?",
+        "Edgewalker {}\n\nShare this PC's keyboard and mouse with a Mac over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{WEBSITE}\n\nOpen the website?",
         edgewalker_core::APP_VERSION
     ));
     let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(text.as_ptr()), w!("About Edgewalker"), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) };
