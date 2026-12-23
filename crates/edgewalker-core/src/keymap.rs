@@ -265,7 +265,7 @@ impl ModifierMap {
     }
     /// Default for a PC-layout keyboard driving a Mac: swap Alt and Win/GUI
     /// so the key next to the space bar acts as Command (physical position
-    /// matches a Mac keyboard; the keyboard prints "alt/cmd" on that key).
+    /// matches a Mac keyboard; some keyboards print "alt/cmd" on that key).
     pub fn pc_to_mac() -> Self {
         ModifierMap { table: [0xE0, 0xE1, 0xE3, 0xE2, 0xE4, 0xE5, 0xE7, 0xE6] }
     }

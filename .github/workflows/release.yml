@@ -1,0 +1,92 @@
+# Builds the Windows installer and the portable zip.
+#
+# Runs on every push of a tag "v<version>" (and then also publishes a GitHub
+# release with both files), and by hand from the Actions tab (files are kept
+# as a workflow artifact only).
+name: Windows release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version from Cargo.toml
+        id: version
+        shell: pwsh
+        run: |
+          $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "no version in Cargo.toml" }
+          $v = $m.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "tag $env:GITHUB_REF_NAME does not match Cargo.toml version $v"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked -p edgewalker-core -p edgewalker-win
+
+      - name: Build
+        run: cargo build --locked --release -p edgewalker-win
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $dir = "dist\Edgewalker-$v-portable"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target\release\edgewalker.exe $dir
+          Copy-Item LICENSE "$dir\LICENSE.txt"
+          Copy-Item README.md, TROUBLESHOOTING.md, THIRD_PARTY_NOTICES.md $dir
+          Compress-Archive -Path $dir -DestinationPath "dist\Edgewalker-$v-portable.zip"
+          Remove-Item -Recurse -Force $dir
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "could not install Inno Setup" }
+          }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" installer\edgewalker.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\Edgewalker-* | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Edgewalker-${{ steps.version.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem dist | ForEach-Object { $_.FullName }
+          gh release create $env:GITHUB_REF_NAME @files --title "Edgewalker ${{ steps.version.outputs.version }}" --generate-notes

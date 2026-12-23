@@ -14,6 +14,8 @@ mod link;
 #[cfg(windows)]
 mod logfile;
 #[cfg(windows)]
+mod recovery;
+#[cfg(windows)]
 mod selftest;
 #[cfg(windows)]
 mod ui;

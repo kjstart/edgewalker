@@ -24,8 +24,11 @@ use windows::core::{Ref, GUID, HSTRING};
 use windows::Devices::Bluetooth::GenericAttributeProfile::*;
 use windows::Devices::Bluetooth::*;
 use windows::Foundation::TypedEventHandler;
+use windows::Win32::Foundation::ERROR_TIMEOUT;
+use windows_future::{AsyncStatus, IAsyncOperation};
 
 use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo, HostState};
+use crate::recovery::{service_lost, Adapter, Backoff, Observed};
 
 /// Log to the app log file (no key contents, only counts and timings).
 pub fn hlog(s: &str) {
@@ -112,6 +115,28 @@ fn e(step: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |x| format!("{step}: {x}")
 }
 
+/// How long one Windows call may take while the service is published, and
+/// while a Mac may be waiting for the thread.
+const WINRT_WAIT: Duration = Duration::from_secs(10);
+const WINRT_WAIT_SERVING: Duration = Duration::from_secs(3);
+
+/// Wait for a WinRT operation, but not forever: with a hung adapter it may
+/// never complete.
+fn wait_for<T: windows::core::RuntimeType + 'static>(op: IAsyncOperation<T>, limit: Duration) -> windows::core::Result<T> {
+    let t0 = Instant::now();
+    while op.Status()? == AsyncStatus::Started {
+        if t0.elapsed() >= limit {
+            return Err(windows::core::Error::new(ERROR_TIMEOUT.to_hresult(), "no answer from Windows"));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    op.GetResults()
+}
+
+fn wait<T: windows::core::RuntimeType + 'static>(op: IAsyncOperation<T>) -> windows::core::Result<T> {
+    wait_for(op, WINRT_WAIT)
+}
+
 fn chr_params(props: GattCharacteristicProperties, prot: GattProtectionLevel) -> windows::core::Result<GattLocalCharacteristicParameters> {
     let p = GattLocalCharacteristicParameters::new()?;
     p.SetCharacteristicProperties(props)?;
@@ -121,7 +146,7 @@ fn chr_params(props: GattCharacteristicProperties, prot: GattProtectionLevel) ->
 }
 
 fn create_chr(svc: &GattLocalService, uuid: u16, p: &GattLocalCharacteristicParameters, name: &str) -> Result<GattLocalCharacteristic, String> {
-    let r = svc.CreateCharacteristicAsync(uuid16(uuid), p).map_err(e("CreateCharacteristic"))?.join().map_err(e("CreateCharacteristic"))?;
+    let r = svc.CreateCharacteristicAsync(uuid16(uuid), p).and_then(wait).map_err(e("CreateCharacteristic"))?;
     let err = r.Error().map_err(e("Error"))?;
     if err != BluetoothError::Success {
         return Err(format!("{name}: {err:?}"));
@@ -139,7 +164,7 @@ fn add_report_reference(c: &GattLocalCharacteristic, id: u8, kind: u8, prot: Gat
     let p = GattLocalDescriptorParameters::new().map_err(e("descriptor params"))?;
     p.SetReadProtectionLevel(prot).map_err(e("descriptor prot"))?;
     p.SetStaticValue(&to_buffer(&[id, kind]).map_err(e("buffer"))?).map_err(e("descriptor value"))?;
-    let r = c.CreateDescriptorAsync(uuid16(REPORT_REFERENCE), &p).map_err(e("CreateDescriptor"))?.join().map_err(e("CreateDescriptor"))?;
+    let r = c.CreateDescriptorAsync(uuid16(REPORT_REFERENCE), &p).and_then(wait).map_err(e("CreateDescriptor"))?;
     match r.Error().map_err(e("Error"))? {
         BluetoothError::Success => Ok(()),
         x => Err(format!("report reference {id}: {x:?}")),
@@ -212,23 +237,73 @@ fn sink(svc: &GattLocalService, uuid: u16, props: GattCharacteristicProperties, 
     Ok(c)
 }
 
-struct Published {
-    _hid: GattServiceProvider,
-    _battery: Option<GattServiceProvider>,
-    chars: Chars,
-    last: [Arc<Mutex<Vec<u8>>>; 3],
+/// A service provider that stops advertising when dropped.
+struct Provider(GattServiceProvider);
+
+impl Drop for Provider {
+    fn drop(&mut self) {
+        let _ = self.0.StopAdvertising();
+    }
 }
 
-fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Result<Published, String> {
-    let adapter = BluetoothAdapter::GetDefaultAsync().map_err(e("adapter"))?.join().map_err(e("adapter"))?;
+struct Published {
+    hid: Provider,
+    _battery: Option<Provider>,
+    chars: Chars,
+    last: [Arc<Mutex<Vec<u8>>>; 3],
+    /// Device id of the adapter it was published on.
+    adapter: Option<String>,
+}
+
+fn advertised(p: &GattServiceProvider) -> bool {
+    matches!(p.AdvertisementStatus(), Ok(GattServiceProviderAdvertisementStatus::Started | GattServiceProviderAdvertisementStatus::StartedWithoutAllAdvertisementData))
+}
+
+/// Why the service could not be published.
+enum PublishError {
+    NoAdapter,
+    Failed(String),
+}
+
+impl From<String> for PublishError {
+    fn from(s: String) -> Self {
+        PublishError::Failed(s)
+    }
+}
+
+impl std::fmt::Display for PublishError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PublishError::NoAdapter => f.write_str("no Bluetooth adapter"),
+            PublishError::Failed(s) => f.write_str(s),
+        }
+    }
+}
+
+/// Windows reports "no adapter" as success without an object, which the
+/// bindings turn into an error with a success code.
+fn is_none(x: &windows::core::Error) -> bool {
+    x.code().is_ok()
+}
+
+/// The last advertising state logged: repeated attempts to publish must not
+/// log the same state again.
+static ADVERTISING_LOGGED: Mutex<Option<(GattServiceProviderAdvertisementStatus, BluetoothError)>> = Mutex::new(None);
+
+fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Result<Published, PublishError> {
+    let adapter = match BluetoothAdapter::GetDefaultAsync().and_then(wait) {
+        Ok(a) => a,
+        Err(x) if is_none(&x) => return Err(PublishError::NoAdapter),
+        Err(x) => return Err(e("adapter")(x).into()),
+    };
     if !adapter.IsPeripheralRoleSupported().unwrap_or(false) {
-        return Err("this Bluetooth adapter does not support the LE peripheral role".into());
+        return Err(PublishError::Failed("this Bluetooth adapter does not support the LE peripheral role".into()));
     }
     let prot = if p.require_encryption { GattProtectionLevel::EncryptionRequired } else { GattProtectionLevel::Plain };
-    let r = GattServiceProvider::CreateAsync(uuid16(HID_SERVICE)).map_err(e("HID service"))?.join().map_err(e("HID service"))?;
+    let r = GattServiceProvider::CreateAsync(uuid16(HID_SERVICE)).and_then(wait).map_err(e("HID service"))?;
     let err = r.Error().map_err(e("Error"))?;
     if err != BluetoothError::Success {
-        return Err(format!("creating HID service 0x1812 failed: {err:?}"));
+        return Err(format!("creating HID service 0x1812 failed: {err:?}").into());
     }
     let provider = r.ServiceProvider().map_err(e("provider"))?;
     let svc = provider.Service().map_err(e("service"))?;
@@ -256,9 +331,10 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     log(format!("report map: {:?} layout, {} bytes", p.pointer_mode, hid::report_map(p.pointer_mode).len()));
 
     // Battery service: some hosts expect it next to HID.
-    let battery = (|| -> Result<GattServiceProvider, String> {
-        let r = GattServiceProvider::CreateAsync(uuid16(BATTERY_SERVICE)).map_err(e("battery"))?.join().map_err(e("battery"))?;
-        let bp = r.ServiceProvider().map_err(e("battery provider"))?;
+    let battery = (|| -> Result<Provider, String> {
+        let r = GattServiceProvider::CreateAsync(uuid16(BATTERY_SERVICE)).and_then(wait).map_err(e("battery"))?;
+        let provider = Provider(r.ServiceProvider().map_err(e("battery provider"))?);
+        let bp = &provider.0;
         static_read(&bp.Service().map_err(e("battery svc"))?, BATTERY_LEVEL, &[100], GattProtectionLevel::Plain, "battery level")?;
         // Publish only: the HID provider's advertisement already makes the PC
         // connectable, and a second connectable advertising set is one more
@@ -275,7 +351,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
             bp.StartAdvertisingWithParameters(&ap).map_err(e("battery adv"))?;
         }
         log(format!("battery service published: {:?}", bp.AdvertisementStatus().ok()));
-        Ok(bp)
+        Ok(provider)
     })();
     if let Err(x) = &battery {
         log(format!("battery service unavailable ({x}); continuing"));
@@ -291,25 +367,35 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     provider
         .AdvertisementStatusChanged(&TypedEventHandler::new(|_p: Ref<GattServiceProvider>, a: Ref<GattServiceProviderAdvertisementStatusChangedEventArgs>| {
             if let Some(a) = a.as_ref() {
-                hlog(&format!("advertising -> {:?} (error {:?})", a.Status()?, a.Error()?));
+                let now = (a.Status()?, a.Error()?);
+                if ADVERTISING_LOGGED.lock().is_ok_and(|mut g| g.replace(now) != Some(now)) {
+                    hlog(&format!("advertising -> {:?} (error {:?})", now.0, now.1));
+                }
             }
             Ok(())
         }))
         .map_err(e("AdvertisementStatusChanged"))?;
     provider.StartAdvertisingWithParameters(&ap).map_err(e("StartAdvertising"))?;
+    let provider = Provider(provider);
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(5) {
-        if provider.AdvertisementStatus().map_err(e("status"))? == GattServiceProviderAdvertisementStatus::Started {
+        if provider.0.AdvertisementStatus().map_err(e("status"))? == GattServiceProviderAdvertisementStatus::Started {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     log(format!(
         "HID service advertising: {:?} (pairing mode={})",
-        provider.AdvertisementStatus().map_err(e("status"))?,
+        provider.0.AdvertisementStatus().map_err(e("status"))?,
         p.pairing || p.hosts.is_empty()
     ));
-    Ok(Published { _hid: provider, _battery: battery.ok(), chars: Chars { keyboard, mouse_abs, mouse_rel }, last: [lk, la, lr] })
+    Ok(Published {
+        hid: provider,
+        _battery: battery.ok(),
+        chars: Chars { keyboard, mouse_abs, mouse_rel },
+        last: [lk, la, lr],
+        adapter: adapter.DeviceId().ok().map(|i| i.to_string()),
+    })
 }
 
 /// Allowed subscriber for reports, if connected.
@@ -406,7 +492,7 @@ impl LinkWatch {
         if self.failed.get(id).is_some_and(|t| t.elapsed() < Self::RETRY) {
             return None;
         }
-        let d = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id)).ok().and_then(|op| op.join().ok());
+        let d = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id)).and_then(|op| wait_for(op, WINRT_WAIT_SERVING)).ok();
         match &d {
             Some(d) => {
                 let flag = dirty.clone();
@@ -488,6 +574,18 @@ const STUCK_EVIDENCE: Duration = Duration::from_secs(2);
 
 fn link_stuck(paused_for: Duration, since_slow: Duration) -> bool {
     paused_for >= STUCK_AFTER && since_slow < STUCK_EVIDENCE
+}
+
+/// Longest wait for the Mac to set up a link it has just made.
+const SETTLE_MAX: Duration = Duration::from_secs(5);
+
+/// True while a link still has the parameters of a connection that was just
+/// made (peripheral latency 0, supervision timeout at most 1 s) and macOS has
+/// not yet set its keyboard-and-mouse values (0.55-1.15 s later, measured).
+/// macOS can drop and re-make the link without Windows reporting it; pointer
+/// reports wait until then, at most `SETTLE_MAX`.
+fn link_settling(latency: u16, timeout_10ms: u16, since_change: Duration) -> bool {
+    latency == 0 && timeout_10ms <= 100 && since_change < SETTLE_MAX
 }
 
 /// What to do with pending pointer motion at a report tick.
@@ -613,6 +711,12 @@ mod tests {
     #[test]
     fn stuck_needs_a_long_pause_and_recent_evidence() {
         let ms = Duration::from_millis;
+        // a link that was just made holds pointer reports until macOS sets it up
+        assert!(link_settling(0, 100, ms(0)));
+        assert!(link_settling(0, 72, SETTLE_MAX - ms(1)));
+        assert!(!link_settling(0, 100, SETTLE_MAX), "never longer than SETTLE_MAX");
+        assert!(!link_settling(22, 200, ms(0)));
+        assert!(!link_settling(0, 200, ms(0)));
         assert!(!link_stuck(STUCK_AFTER - ms(1), ms(0)));
         assert!(link_stuck(STUCK_AFTER, ms(0)));
         assert!(!link_stuck(STUCK_AFTER * 10, STUCK_EVIDENCE), "pointer went back to the PC, nothing sent since");
@@ -666,7 +770,7 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
     };
     let dirty = Arc::new(AtomicBool::new(false));
     let log = |s: String| hlog(&s);
-    let pubd = publish(&p, dirty.clone(), &log)?;
+    let pubd = publish(&p, dirty.clone(), &log).map_err(|x| x.to_string())?;
     hlog(&format!("HID GATT database published (keyboard, absolute mouse, relative mouse, LED, battery); waiting {secs} s"));
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(secs) {
@@ -740,26 +844,209 @@ pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) 
     std::thread::Builder::new()
         .name("edgewalker-hogp".into())
         .spawn(move || {
-            let ev: Ev = Arc::new(events);
-            let log = |s: String| hlog(&s);
-            if let Err(x) = run(p, out_rx, &stop2, ev.clone(), &log) {
-                ev(LinkEvent::Down(x));
-            }
+            run(p, out_rx, &stop2, Arc::new(events), &|s| hlog(&s));
         })
         .expect("spawn hogp thread");
     LinkHandle { out: out_tx, stop }
 }
 
-fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: Ev, log: &dyn Fn(String)) -> Result<(), String> {
-    let dirty = Arc::new(AtomicBool::new(true));
+/// Is the published service still there? Asked on every pass of the link
+/// loop; never waits. Nothing here changes the adapter or the radio.
+struct Health<'a> {
+    pubd: &'a Published,
+    /// The running question for the adapter, and since when.
+    probe: Option<(IAsyncOperation<BluetoothAdapter>, Instant)>,
+    probed: Instant,
+    looked: Instant,
+    /// The last question for the adapter got no usable answer.
+    unanswered: bool,
+    /// A link changed since the adapter was last asked for.
+    hurry: bool,
+    doubtful_since: Option<Instant>,
+    /// When the service was first seen advertised.
+    live_since: Option<Instant>,
+    seen: Observed,
+}
+
+impl<'a> Health<'a> {
+    /// Look at the advertising state, and ask again at the earliest.
+    const LOOK_EVERY: Duration = Duration::from_secs(1);
+    /// Ask for the adapter: no Mac connected / a Mac connected.
+    const PROBE_IDLE: Duration = Duration::from_secs(2);
+    const PROBE_SERVING: Duration = Duration::from_secs(5);
+
+    fn new(pubd: &'a Published) -> Self {
+        let now = Instant::now();
+        let live_since = advertised(&pubd.hid.0).then_some(now);
+        Health { pubd, probe: None, probed: now, looked: now, unanswered: false, hurry: false, doubtful_since: None, live_since, seen: Observed::default() }
+    }
+
+    /// `hurry`: a link changed, so look at the adapter soon.
+    fn check(&mut self, mac_online: bool, hurry: bool) -> Option<&'static str> {
+        self.hurry |= hurry;
+        let answer = match &self.probe {
+            None => None,
+            Some((op, _)) if op.Status().ok() != Some(AsyncStatus::Started) => Some(match op.GetResults() {
+                Ok(a) => a.DeviceId().map_or(Adapter::Unknown, |i| Adapter::Present(i.to_string())),
+                Err(x) if is_none(&x) => Adapter::Missing,
+                Err(_) => Adapter::Unknown,
+            }),
+            Some((_, since)) => (since.elapsed() >= WINRT_WAIT).then_some(Adapter::Unknown),
+        };
+        if let Some(a) = answer {
+            self.probe = None;
+            self.probed = Instant::now();
+            self.unanswered = a == Adapter::Unknown;
+            self.seen.missing = if a == Adapter::Missing { self.seen.missing + 1 } else { 0 };
+            self.seen.other_adapter = matches!((&a, &self.pubd.adapter), (Adapter::Present(now), Some(then)) if now != then);
+        }
+        if self.looked.elapsed() >= Self::LOOK_EVERY {
+            self.looked = Instant::now();
+            let live = advertised(&self.pubd.hid.0);
+            if live {
+                self.live_since.get_or_insert(self.looked);
+            }
+            if live && !self.unanswered {
+                self.doubtful_since = None;
+            } else {
+                self.doubtful_since.get_or_insert(self.looked);
+            }
+            let every = if self.hurry || self.seen.missing > 0 || self.doubtful_since.is_some() {
+                Self::LOOK_EVERY
+            } else if mac_online {
+                Self::PROBE_SERVING
+            } else {
+                Self::PROBE_IDLE
+            };
+            if self.probe.is_none() && self.probed.elapsed() >= every {
+                self.hurry = false;
+                match BluetoothAdapter::GetDefaultAsync() {
+                    Ok(op) => self.probe = Some((op, self.looked)),
+                    Err(_) => {
+                        self.unanswered = true;
+                        self.probed = self.looked;
+                    }
+                }
+            }
+        }
+        self.seen.doubtful_for = self.doubtful_since.map(|t| t.elapsed());
+        self.seen.mac_online = mac_online;
+        self.seen.pairing = PAIRING.load(Ordering::SeqCst);
+        service_lost(&self.seen)
+    }
+
+    fn live_for(&self) -> Option<Duration> {
+        self.live_since.map(|t| t.elapsed())
+    }
+}
+
+/// Why `serve` ended.
+enum End {
+    /// The app is closing.
+    Stopped,
+    /// The service is gone; `live_for`: since it was first seen advertised,
+    /// None = never.
+    Lost { why: &'static str, live_for: Option<Duration> },
+}
+
+/// Drop a dead service on its own thread: with a hung adapter the calls may
+/// not return, and the link thread must go on.
+fn release(pubd: Published) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(pubd);
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(Duration::from_secs(5));
+}
+
+/// Wait while there is no service; input that still arrives is dropped.
+/// False when the app is closing.
+fn idle(out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, time: Duration) -> bool {
+    let t0 = Instant::now();
+    while t0.elapsed() < time {
+        if stop.load(Ordering::Relaxed) || matches!(out_rx.recv_timeout(Duration::from_millis(50)), Err(RecvTimeoutError::Disconnected)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The link thread: publish the service, serve the Macs, and when the service
+/// is lost (adapter unplugged) or cannot be published yet, try again until it
+/// works (`recovery`). One log line per change, not per attempt.
+fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: Ev, log: &dyn Fn(String)) {
     if p.pairing {
         PAIRING.store(true, Ordering::SeqCst);
     }
-    let pubd = publish(&p, dirty.clone(), log)?;
-    // 1 ms timer resolution so the pointer cadence below is even.
+    // 1 ms timer resolution so the pointer cadence is even.
     unsafe {
         let _ = windows::Win32::Media::timeBeginPeriod(1);
     }
+    let mut backoff = Backoff::default();
+    // Since when there has been no working service, and what was last said
+    // about it.
+    let mut down_since: Option<Instant> = None;
+    let mut said = String::new();
+    let mut say = |s: String| {
+        if s != said {
+            log(s.clone());
+            said = s;
+        }
+    };
+    loop {
+        let dirty = Arc::new(AtomicBool::new(true));
+        let lines = std::cell::RefCell::new(Vec::new());
+        let r = publish(&p, dirty.clone(), &|s| lines.borrow_mut().push(s));
+        let delay = match r {
+            Ok(pubd) => {
+                if advertised(&pubd.hid.0) {
+                    lines.take().into_iter().for_each(log);
+                    if let Some(t) = down_since.take() {
+                        say(format!("HID service is back after {:.1} s; paired Macs can reconnect", t.elapsed().as_secs_f64()));
+                    }
+                } else {
+                    down_since.get_or_insert_with(Instant::now);
+                    say(format!("HID service published but not advertised yet: {:?}", pubd.hid.0.AdvertisementStatus().ok()));
+                }
+                let end = serve(&mut p, &out_rx, stop, &ev, log, &pubd, dirty);
+                match end {
+                    End::Stopped => return,
+                    End::Lost { why, live_for } => {
+                        release(pubd);
+                        if live_for.is_some() {
+                            down_since = Some(Instant::now());
+                            say(format!("HID service lost: {why}; publishing it again when Bluetooth works"));
+                        }
+                        backoff.lost(live_for.unwrap_or_default())
+                    }
+                }
+            }
+            Err(x) => {
+                down_since.get_or_insert_with(Instant::now);
+                match x {
+                    PublishError::NoAdapter => {
+                        say("no Bluetooth adapter; waiting for one".into());
+                        backoff.no_adapter()
+                    }
+                    PublishError::Failed(x) => {
+                        say(format!("publishing the HID service failed: {x}; trying again"));
+                        backoff.failed()
+                    }
+                }
+            }
+        };
+        if !idle(&out_rx, stop, delay) {
+            return;
+        }
+    }
+}
+
+/// Serve the paired Macs until the app closes or the service is lost. All
+/// connection state lives here, so a new service starts fresh; `p.hosts`
+/// (the paired Macs) carries over.
+fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: &Ev, log: &dyn Fn(String), pubd: &Published, dirty: Arc<AtomicBool>) -> End {
+    let mut health = Health::new(pubd);
     let mut next_tick = Instant::now();
     let bounds = Bounds { x: 0.0, y: 0.0, w: p.mac_width as f64, h: p.mac_height as f64 };
     let mut model = Receiver::new(ReceiverConfig { scale: p.pointer_scale, ..ReceiverConfig::default() }, bounds);
@@ -791,6 +1078,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut online_since: std::collections::HashMap<String, Instant> = Default::default();
     let mut held_params: std::collections::HashMap<String, Option<BluetoothLEPreferredConnectionParametersRequest>> = Default::default();
     let mut link_params: std::collections::HashMap<String, (u16, u16, u16)> = Default::default();
+    // When each link's parameters last changed, and whether its settling was logged.
+    let mut link_params_at: std::collections::HashMap<String, Instant> = Default::default();
+    let mut settling_logged = false;
     let mut warned_unpaired = false;
     // Debounce of each Mac's online state: a change counts once it has held
     // for DEBOUNCE (a reconnecting Mac flaps for a few seconds).
@@ -861,7 +1151,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     const LATENCY_CAP_MS: f64 = 1000.0 / 30.0;
     let mut latency_capped = false;
     let (mut st_keys, mut st_key_hook_sum, mut st_key_hook_max, mut st_key_done_sum, mut st_key_done_max, mut st_key_done_n) = (0u64, 0f64, 0f64, 0f64, 0f64, 0u64);
-    let mut inflight: std::collections::VecDeque<(windows_future::IAsyncOperation<GattClientNotificationResult>, Instant, bool)> = Default::default();
+    let mut inflight: std::collections::VecDeque<(IAsyncOperation<GattClientNotificationResult>, Instant, bool)> = Default::default();
     // Adaptive pacing: pace = interval × factor; factor rises when
     // notifications take long to complete (link not draining), decays back.
     let mut pace_factor = 1.0f64;
@@ -892,7 +1182,19 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
 
     loop {
         if stop.load(Ordering::Relaxed) {
-            return Ok(());
+            return End::Stopped;
+        }
+        // ---- the service itself: gone with its adapter?
+        if let Some(why) = health.check(!last_online.is_empty(), dirty.load(Ordering::SeqCst)) {
+            // As when every Mac disconnects: the router takes the input back
+            // to this PC. Held keys and buttons are gone with this state.
+            if link_up {
+                ev(LinkEvent::Down("Bluetooth service lost".into()));
+            }
+            if !last_online.is_empty() {
+                ev(LinkEvent::Hosts(p.hosts.iter().map(|h| HostState { id: h.clone(), bt_name: names.get(h).filter(|n| *n != h).cloned().unwrap_or_default(), online: false, active: false }).collect()));
+            }
+            return End::Lost { why, live_for: health.live_for() };
         }
         // ---- tray commands
         if FORGET.swap(false, Ordering::SeqCst) {
@@ -1031,7 +1333,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             let changed = online != last_online || std::mem::take(&mut force_report);
             if changed {
                 let list: Vec<String> = online.iter().map(|i| names.get(i).cloned().unwrap_or_default()).collect();
-                log(format!("paired Macs connected: {}/{} {:?}; advertising {:?}", online.len(), p.hosts.len(), list, pubd._hid.AdvertisementStatus().ok()));
+                log(format!("paired Macs connected: {}/{} {:?}; advertising {:?}", online.len(), p.hosts.len(), list, pubd.hid.0.AdvertisementStatus().ok()));
                 last_online = online.clone();
             }
             if connected.as_ref().is_some_and(|(id, _)| !online.contains(id)) {
@@ -1100,6 +1402,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 if v.0 != 0 && link_params.get(id) != Some(&v) {
                     log(format!("link params {}: interval {:.2} ms, peripheral latency {}, supervision timeout {} ms", addr_tail(id), v.0 as f64 * 1.25, v.1, v.2 as u32 * 10));
                     link_params.insert(id.clone(), v);
+                    link_params_at.insert(id.clone(), Instant::now());
                     if connected.as_ref().is_some_and(|(c, _)| c == id) {
                         last_param_poll = Instant::now() - Duration::from_secs(1); // pointer Mac: re-read now
                     }
@@ -1117,12 +1420,12 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         let msg = match out_rx.recv_timeout(wait) {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Disconnected) => return End::Stopped,
         };
         // retire finished notifications
         while let Some((op, sent_at, is_key)) = inflight.front() {
             match op.Status() {
-                Ok(windows_future::AsyncStatus::Started) => {
+                Ok(AsyncStatus::Started) => {
                     // A pointer report outstanding this long: the link is not
                     // taking data.
                     if !*is_key && sent_at.elapsed() >= STALLED_NOTIFY {
@@ -1130,7 +1433,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     }
                     break;
                 }
-                Ok(windows_future::AsyncStatus::Completed) => {
+                Ok(AsyncStatus::Completed) => {
                     let lat = sent_at.elapsed().as_secs_f64() * 1000.0;
                     if *is_key {
                         st_key_done_sum += lat;
@@ -1179,7 +1482,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         while recent.front().is_some_and(|o| o.0.elapsed() > STALL_PAUSE) {
             recent.pop_front();
         }
-        let outstanding = inflight.iter().find(|(op, _, is_key)| !*is_key && matches!(op.Status(), Ok(windows_future::AsyncStatus::Started))).map(|e| e.1.elapsed());
+        let outstanding = inflight.iter().find(|(op, _, is_key)| !*is_key && matches!(op.Status(), Ok(AsyncStatus::Started))).map(|e| e.1.elapsed());
         let seen: Vec<(Duration, bool)> = recent.iter().map(|o| (o.0.elapsed(), o.1)).collect();
         let pause = keep_paused(motion_paused, outstanding, &seen) && (motion_paused || connected.is_some());
         if pause != motion_paused {
@@ -1361,7 +1664,22 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         if (dx != 0 || dy != 0) && now_t >= next_tick {
             let in_flight = inflight.iter().filter(|e| !e.2).count();
             let stalled = inflight.iter().any(|e| !e.2 && e.1.elapsed() >= STALLED_NOTIFY);
-            let gate = motion_gate(motion_paused, last_probe.elapsed() >= PROBE_EVERY, in_flight, MAX_INFLIGHT, stalled);
+            let mut gate = motion_gate(motion_paused, last_probe.elapsed() >= PROBE_EVERY, in_flight, MAX_INFLIGHT, stalled);
+            // A link macOS has just made (or silently re-made): no pointer
+            // reports until it is set up. The model still moves, so the
+            // pointer can go back to the PC.
+            let settling = link_params.get(&host_id).zip(link_params_at.get(&host_id)).is_some_and(|(v, t)| link_settling(v.1, v.2, t.elapsed()));
+            if settling != settling_logged {
+                settling_logged = settling;
+                if settling {
+                    log(format!("link to {} was just made; holding pointer reports until the Mac sets it up", addr_tail(&host_id)));
+                } else {
+                    log(format!("link to {} is set up; pointer reports resume", addr_tail(&host_id)));
+                }
+            }
+            if settling && gate == MotionGate::Send {
+                gate = MotionGate::ModelOnly;
+            }
             if gate != MotionGate::Hold {
                 if gate == MotionGate::ModelOnly {
                     model_only_at = Some(todo.len());
