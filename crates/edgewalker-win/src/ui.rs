@@ -20,6 +20,13 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const PAGE: &str = include_str!("../ui/index.html");
+const PAGE_LANG: &str = "<html lang=\"en\">";
+
+/// The page in `lang`: its script picks the texts by `<html lang>` while it
+/// loads, so no other language is ever drawn.
+fn page(lang: crate::i18n::Lang) -> String {
+    PAGE.replacen(PAGE_LANG, &format!("<html lang=\"{}\">", lang.html()), 1)
+}
 
 struct Ui {
     hwnd: HWND,
@@ -222,7 +229,7 @@ fn create() -> windows::core::Result<()> {
         UI.with(|u| *u.borrow_mut() = Some(Ui { hwnd: h, controller: controller.clone(), webview: webview.clone() }));
         resize(h);
         controller.SetIsVisible(true)?;
-        webview.NavigateToString(&HSTRING::from(PAGE))?;
+        webview.NavigateToString(&HSTRING::from(page(crate::i18n::lang())))?;
         let _ = ShowWindow(h, SW_SHOW);
         let _ = SetForegroundWindow(h);
     }
@@ -348,5 +355,18 @@ fn close_window(h: HWND) {
     }
     unsafe {
         let _ = DestroyWindow(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Lang;
+
+    #[test]
+    fn page_carries_the_language() {
+        assert_eq!(PAGE.matches(PAGE_LANG).count(), 1);
+        assert_eq!(page(Lang::En), PAGE);
+        assert!(page(Lang::Zh).contains("<html lang=\"zh-CN\">"));
     }
 }

@@ -25,6 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::i18n::{self, Text};
 use crate::link::{LinkEvent, LinkInfo};
 
 /// dwExtraInfo tag on our own injected events: the hooks pass them through
@@ -428,18 +429,18 @@ fn refresh_screen() {
 
 // ---------------------------------------------------------------- tray
 
-fn status_text(a: &WinApp) -> String {
+fn status_text(a: &WinApp, t: &Text) -> String {
     let link = match (&a.link_info, a.remote_accepting) {
-        (None, _) => "waiting for the Mac to connect…",
-        (Some(_), false) => "connected — not ready",
-        (Some(_), true) => "connected",
+        (None, _) => t.link_waiting,
+        (Some(_), false) => t.link_not_ready,
+        (Some(_), true) => t.link_connected,
     };
     let target = match a.router.target() {
-        Target::Local => "this PC",
-        Target::Remote => "Mac",
+        Target::Local => t.on_pc,
+        Target::Remote => t.on_mac,
     };
-    let paused = if a.router.enabled() { "" } else { " (paused)" };
-    format!("Controlling {target}{paused} · {link}")
+    let paused = if a.router.enabled() { "" } else { t.paused };
+    format!("{target}{paused} · {link}")
 }
 
 fn set_tip(nid: &mut NOTIFYICONDATAW, s: &str) {
@@ -475,7 +476,8 @@ fn add_tray() {
 }
 
 fn update_tray() {
-    let Some(s) = with_app(|a| status_text(a)) else { return };
+    // The log is always in English.
+    let Some((s, shown)) = with_app(|a| (status_text(a, i18n::Lang::En.text()), status_text(a, i18n::text()))) else { return };
     let changed = with_app(|a| {
         let c = a.last_status != s;
         a.last_status = s.clone();
@@ -488,7 +490,7 @@ fn update_tray() {
     unsafe {
         let mut nid = tray_data();
         nid.uFlags = NIF_TIP;
-        set_tip(&mut nid, &format!("Edgewalker — {s}"));
+        set_tip(&mut nid, &format!("Edgewalker — {shown}"));
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
     crate::ui::push_state();
@@ -499,29 +501,30 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn show_menu() {
-    let Some((status, enabled, paired)) = with_app(|a| (status_text(a), a.router.enabled(), !a.settings.hosts().is_empty())) else {
+    let t = i18n::text();
+    let Some((status, enabled, paired)) = with_app(|a| (status_text(a, t), a.router.enabled(), !a.settings.hosts().is_empty())) else {
         return;
     };
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         let add = |id: usize, text: &str, flags: MENU_ITEM_FLAGS| {
-            let t = wide(text);
-            let _ = AppendMenuW(m, flags, id, PCWSTR(t.as_ptr()));
+            let text = wide(text);
+            let _ = AppendMenuW(m, flags, id, PCWSTR(text.as_ptr()));
         };
         let chk = |b: bool| if b { MF_CHECKED } else { MF_UNCHECKED };
         add(0, &format!("Edgewalker {}", edgewalker_core::APP_VERSION), MF_STRING | MF_GRAYED);
         add(0, &status, MF_STRING | MF_GRAYED);
         add(0, "", MF_SEPARATOR);
-        add(ID_OPEN, "Open Edgewalker", MF_STRING);
-        add(ID_ENABLE, "Share keyboard and mouse", MF_STRING | chk(enabled));
-        add(ID_SWITCH, "Switch now", MF_STRING);
+        add(ID_OPEN, t.open, MF_STRING);
+        add(ID_ENABLE, t.share, MF_STRING | chk(enabled));
+        add(ID_SWITCH, t.switch_now, MF_STRING);
         add(0, "", MF_SEPARATOR);
         let pairing = crate::hogp::PAIRING.load(Ordering::SeqCst);
-        add(ID_PAIR, if pairing { "Pairing…" } else if paired { "Pair another Mac…" } else { "Pair a Mac…" }, MF_STRING);
-        add(ID_FORGET, "Forget paired Macs…", MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
-        add(ID_ABOUT, "About", MF_STRING);
+        add(ID_PAIR, if pairing { t.pairing } else if paired { t.pair_another } else { t.pair_first }, MF_STRING);
+        add(ID_FORGET, t.forget, MF_STRING | if paired { MF_ENABLED } else { MF_GRAYED });
+        add(ID_ABOUT, t.about, MF_STRING);
         add(0, "", MF_SEPARATOR);
-        add(ID_QUIT, "Quit", MF_STRING);
+        add(ID_QUIT, t.quit, MF_STRING);
         let _ = SetMenuDefaultItem(m, ID_OPEN as u32, 0);
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -554,19 +557,14 @@ fn start_pairing() {
     if open_ui_ok(Some("pairing")) {
         return;
     }
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "this PC".into());
-    let text = wide(&format!(
-        "Pair your Mac with this PC\n\n\
-1. On the Mac open System Settings › Bluetooth.\n\
-2. Under Nearby Devices find \"{name}\" with a Bluetooth icon and a Connect button, and click Connect.\n\
-   • Do NOT use the entry with a monitor icon (that pairs this PC as an audio device).\n\
-   • Entries showing Disconnect are not this one.\n\
-3. If the Mac opens Keyboard Setup Assistant, close it.\n\n\
-A notification appears here when the Mac is paired. Keep this window or not — pairing stays on until a Mac connects."
-    ));
-    unsafe {
-        MessageBoxW(Some(hwnd()), PCWSTR(text.as_ptr()), w!("Edgewalker — pair a Mac"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
-    }
+    let t = i18n::text();
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| t.this_pc.into());
+    message_box(&t.pair_steps.replace("{name}", &name), t.pair_title, MB_OK | MB_ICONINFORMATION);
+}
+
+fn message_box(body: &str, title: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    let (body, title) = (wide(body), wide(title));
+    unsafe { MessageBoxW(Some(hwnd()), PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), style | MB_SETFOREGROUND) }
 }
 
 /// Tray balloon notification.
@@ -674,7 +672,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
         let s = &a.settings;
         serde_json::json!({
             "version": edgewalker_core::APP_VERSION,
-            "computerName": std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into()),
+            "computerName": std::env::var("COMPUTERNAME").unwrap_or_else(|_| i18n::text().this_pc.into()),
             "target": if a.router.target() == Target::Remote { "remote" } else { "local" },
             "enabled": a.router.enabled(),
             "connected": a.link_info.is_some(),
@@ -772,8 +770,9 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             .flatten();
             match err {
                 Some(e) => {
-                    let msg = if e.contains("must differ") { "The two shortcuts must be different.".to_string() } else { format!("Not saved: {e}") };
-                    crate::ui::post_error(&msg);
+                    log(format!("hotkey not saved: {e}"));
+                    let t = i18n::text();
+                    crate::ui::post_error(if e.contains("must differ") { t.hotkeys_same } else { t.hotkey_refused });
                 }
                 None => {
                     log(&format!("hotkey {} set to {combo}", key.unwrap_or("")));
@@ -909,11 +908,9 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
 const WEBSITE: &str = "https://www.alvinliu.com";
 
 fn show_about() {
-    let text = wide(&format!(
-        "Edgewalker {}\n\nShare this PC's keyboard and mouse with a Mac over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{WEBSITE}\n\nOpen the website?",
-        edgewalker_core::APP_VERSION
-    ));
-    let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(text.as_ptr()), w!("About Edgewalker"), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) };
+    let t = i18n::text();
+    let body = t.about_body.replace("{version}", edgewalker_core::APP_VERSION).replace("{site}", WEBSITE);
+    let r = message_box(&body, t.about_title, MB_YESNO | MB_ICONINFORMATION);
     if r == IDYES {
         let url = wide(WEBSITE);
         unsafe {
@@ -1094,8 +1091,7 @@ fn on_command(id: usize) {
         }
         ID_ABOUT if open_ui_ok(Some("about")) => {}
         ID_FORGET => {
-            let q = wide("Forget the paired Mac?\n\nThis PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. Also remove this PC on the Mac: System Settings › Bluetooth › (i) › Forget This Device.");
-            let r = unsafe { MessageBoxW(Some(hwnd()), PCWSTR(q.as_ptr()), w!("Edgewalker"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
+            let r = message_box(i18n::text().forget_ask, "Edgewalker", MB_YESNO | MB_ICONQUESTION);
             if r == IDYES {
                 forget_mac();
             }
@@ -1166,7 +1162,7 @@ fn on_link_event(ev: LinkEvent) {
                     if open_ui_ok(Some("pairing")) {
                         crate::ui::ask_name(&id_for_name);
                     } else {
-                        notify("Mac paired", "Move the pointer past the screen edge to control the Mac.");
+                        notify(i18n::text().paired_title, i18n::text().paired_body);
                     }
                 }
                 Some(Err(e)) => log(format!("saving the paired Mac FAILED: {e}")),

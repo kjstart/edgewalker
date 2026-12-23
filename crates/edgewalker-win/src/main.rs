@@ -10,6 +10,8 @@ mod config;
 #[cfg(windows)]
 mod hogp;
 #[cfg(windows)]
+mod i18n;
+#[cfg(windows)]
 mod link;
 #[cfg(windows)]
 mod logfile;
@@ -47,7 +49,7 @@ fn main() {
         }
         if running {
             unsafe {
-                MessageBoxW(None, w!("Edgewalker is already running. Use its icon in the notification area."), w!("Edgewalker"), MB_OK | MB_ICONINFORMATION);
+                MessageBoxW(None, &HSTRING::from(i18n::text().already_running), w!("Edgewalker"), MB_OK | MB_ICONINFORMATION);
             }
             return;
         }
@@ -77,7 +79,7 @@ fn main() {
         logfile::write("app", &format!("error: {e}"));
         if gui {
             unsafe {
-                MessageBoxW(None, &HSTRING::from(format!("Edgewalker could not start:\n\n{e}\n\nIs Bluetooth on?")), w!("Edgewalker"), MB_OK | MB_ICONERROR);
+                MessageBoxW(None, &HSTRING::from(i18n::text().start_failed.replace("{error}", &e)), w!("Edgewalker"), MB_OK | MB_ICONERROR);
             }
         }
         std::process::exit(1);

@@ -18,6 +18,19 @@ pub enum ModifierPreset {
     Identity,
 }
 
+/// Language of the app's own texts.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    En,
+    Zh,
+    /// The display language of the operating system (also for any value not
+    /// known here, so a typo does not stop the program from starting).
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
 /// What the other computer is (sets sensible key defaults and labels).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +124,8 @@ pub struct Settings {
     /// screens only through `lo..hi` of the stretch they share. No entry =
     /// the whole stretch. Goes away like `seam_cuts`.
     pub seam_ranges: Vec<SeamRange>,
+    /// Set by hand in the file; read at the start.
+    pub language: Language,
 }
 
 impl Settings {
@@ -299,6 +314,7 @@ impl Default for Settings {
             host_settings: Default::default(),
             seam_cuts: Vec::new(),
             seam_ranges: Vec::new(),
+            language: Language::Auto,
         }
     }
 }
@@ -383,6 +399,19 @@ mod tests {
         let s4: Settings = serde_json::from_str(r#"{"remote_edge":"Left","seam_cuts":[["a","b"]],"auto_reset_bluetooth":true,"idle_link_power_saving":true,"link_keepalive":true}"#).unwrap();
         assert_eq!((s4.remote_edge, s4.seam_cuts.len()), (Edge::Left, 1));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn language_setting() {
+        let load = |s: &str| serde_json::from_str::<Settings>(s).unwrap().language;
+        assert_eq!(load(r#"{"remote_edge":"Left"}"#), Language::Auto); // before 0.24
+        assert_eq!(load(r#"{"language":"auto"}"#), Language::Auto);
+        assert_eq!(load(r#"{"language":"en"}"#), Language::En);
+        assert_eq!(load(r#"{"language":"zh"}"#), Language::Zh);
+        assert_eq!(load(r#"{"language":"xx"}"#), Language::Auto);
+        for (l, text) in [(Language::Auto, "auto"), (Language::En, "en"), (Language::Zh, "zh")] {
+            assert_eq!(serde_json::to_value(l).unwrap(), text);
+        }
     }
 
     #[test]
