@@ -4,6 +4,8 @@
 
 Share the keyboard and mouse of a Windows PC over Bluetooth with most devices that accept a Bluetooth keyboard and mouse.
 
+![Edgewalker](https://www.alvinliu.com/wp-content/uploads/2026/12/Edgewalker_eng.png)
+
 The PC presents itself as an ordinary Bluetooth keyboard and mouse, so **nothing is installed on the other device**. Push the pointer past the edge of the screen to control it; push it back to return.
 
 - Bluetooth only: no Wi-Fi or other network
