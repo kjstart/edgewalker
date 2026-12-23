@@ -63,7 +63,6 @@ Holding a key or mouse button while switching releases it on the old device; dra
 
 - One display per device.
 - The other device lists the PC as a computer named after it.
-- The Windows lock screen, UAC prompts and secure input are not captured.
 - Pointer updates are a little less even than from a mouse paired directly.
 
 ## Problems
@@ -155,7 +154,6 @@ iPhone 可以用：打字直接可用；打开“辅助触控”（设置 › �
 
 - 每台设备只支持一个显示器。
 - 对方设备会把这台电脑显示成一台以它命名的电脑。
-- Windows 的锁屏界面、UAC 提示和安全输入不会被捕获。
 - 指针刷新比直接配对的鼠标略不均匀。
 
 ## 遇到问题

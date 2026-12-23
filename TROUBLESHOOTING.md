@@ -22,7 +22,7 @@ The log is `%APPDATA%\Edgewalker\edgewalker.log` (About page › *Log file*). Ad
 ## Known limits
 
 - One display per device.
-- The Windows lock screen, UAC prompts and secure input are not captured. Drags cannot cross screens.
+- Drags cannot cross screens.
 - About 16 % of display frames on the device get no pointer update, against 1 % with a directly paired mouse. Windows gives no signal to align reports with the radio.
 - Keys arrive about 10 ms later than from a keyboard paired to the device, sometimes 30–40 ms.
 - Windows cannot disconnect a single device, choose which one reconnects, or set the advertising interval. All paired devices stay connected.
