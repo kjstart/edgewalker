@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::sync::mpsc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler};
+use webview2_com::{CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler};
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -31,7 +31,15 @@ thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static PENDING_PAGE: RefCell<Option<String>> = const { RefCell::new(None) };
     static PENDING_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_RECOVERY: RefCell<Option<std::time::Instant>> = const { RefCell::new(None) };
 }
+
+/// Posted to the window when the page's browser or renderer process is gone
+/// (for example after the WebView2 Runtime updated itself): the window would
+/// stay blank, so it is closed and made again.
+const WM_PAGE_LOST: u32 = WM_APP + 40;
+/// A second loss this soon after a recovery closes the window instead.
+const RECOVERY_GAP: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub fn is_open() -> bool {
     UI.with(|u| u.borrow().is_some())
@@ -195,6 +203,22 @@ fn create() -> windows::core::Result<()> {
             &mut token,
         )?;
 
+        let hwnd_raw = h.0 as isize;
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_wv, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    let _ = args.ProcessFailedKind(&mut kind);
+                }
+                crate::app::log_line(format!("[ui] page process failed (kind {})", kind.0));
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_PAGE_LOST, WPARAM(0), LPARAM(0));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         UI.with(|u| *u.borrow_mut() = Some(Ui { hwnd: h, controller: controller.clone(), webview: webview.clone() }));
         resize(h);
         controller.SetIsVisible(true)?;
@@ -288,19 +312,41 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             apply_frame_style(h);
             unsafe { DefWindowProcW(h, msg, wp, lp) }
         }
-        WM_CLOSE => {
-            // Free the browser processes; the window is recreated on demand.
-            crate::app::stop_hotkey_recording();
-            if let Some(u) = UI.with(|u| u.borrow_mut().take()) {
-                unsafe {
-                    let _ = u.controller.Close();
-                }
+        WM_PAGE_LOST => {
+            if !UI.with(|u| u.borrow().as_ref().is_some_and(|u| u.hwnd == h)) {
+                return LRESULT(0);
             }
-            unsafe {
-                let _ = DestroyWindow(h);
+            close_window(h);
+            let again = LAST_RECOVERY.with(|l| l.borrow().is_none_or(|t| t.elapsed() >= RECOVERY_GAP));
+            LAST_RECOVERY.with(|l| *l.borrow_mut() = Some(std::time::Instant::now()));
+            if again {
+                match open(None) {
+                    Ok(()) => crate::app::log_line("[ui] window made again"),
+                    Err(e) => crate::app::log_line(format!("[ui] {e}")),
+                }
+            } else {
+                crate::app::log_line("[ui] page lost again; window closed");
             }
             LRESULT(0)
         }
+        WM_CLOSE => {
+            // Free the browser processes; the window is recreated on demand.
+            close_window(h);
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+/// Close the WebView and destroy the window; it is made again on demand.
+fn close_window(h: HWND) {
+    crate::app::stop_hotkey_recording();
+    if let Some(u) = UI.with(|u| u.borrow_mut().take()) {
+        unsafe {
+            let _ = u.controller.Close();
+        }
+    }
+    unsafe {
+        let _ = DestroyWindow(h);
     }
 }

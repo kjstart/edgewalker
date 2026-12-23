@@ -448,6 +448,177 @@ impl LinkWatch {
     }
 }
 
+/// The watchdog judges the pointer reports of this long (see `keep_paused`).
+const STALL_PAUSE: Duration = Duration::from_secs(3);
+/// Slow completions needed in that time, and the least time between the first
+/// and the last of them.
+const SLOW_MIN_COUNT: usize = 3;
+const SLOW_MIN_SPAN: Duration = Duration::from_secs(1);
+/// Fast probes in a row that end a pause.
+const RESUME_AFTER: usize = 1;
+
+/// The pointer watchdog's decision: should pointer motion be paused from now
+/// on? `outstanding`: age of the oldest pointer report not completed yet;
+/// `recent`: completed pointer reports, oldest first, as (age, was slow),
+/// since the last pause or resume.
+///
+/// Only sustained slowness pauses: motion can be sparse, and then a single
+/// slow report says nothing (one 82 ms completion cost 12 s
+/// of pointer motion on a healthy link).
+fn keep_paused(paused: bool, outstanding: Option<Duration>, recent: &[(Duration, bool)]) -> bool {
+    if outstanding.is_some_and(|t| t >= STALL_PAUSE) {
+        return true;
+    }
+    let recent = &recent[recent.iter().take_while(|o| o.0 > STALL_PAUSE).count()..];
+    if paused {
+        return recent.iter().rev().take_while(|o| !o.1).count() < RESUME_AFTER;
+    }
+    let slow: Vec<Duration> = recent.iter().filter(|o| o.1).map(|o| o.0).collect();
+    recent.last().is_some_and(|o| o.1)
+        && slow.len() >= SLOW_MIN_COUNT
+        && slow.len() * 2 >= recent.len()
+        && slow[0].saturating_sub(slow[slow.len() - 1]) >= SLOW_MIN_SPAN
+}
+
+/// Motion paused this long without recovery: the link counts as stuck.
+const STUCK_AFTER: Duration = Duration::from_secs(8);
+/// ... if it was seen slow this recently. While the pointer is elsewhere
+/// nothing is sent, so a pause alone says nothing about the link now.
+const STUCK_EVIDENCE: Duration = Duration::from_secs(2);
+
+fn link_stuck(paused_for: Duration, since_slow: Duration) -> bool {
+    paused_for >= STUCK_AFTER && since_slow < STUCK_EVIDENCE
+}
+
+/// What to do with pending pointer motion at a report tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MotionGate {
+    /// Move the model and send the report.
+    Send,
+    /// Move the model only: the link takes no reports now.
+    ModelOnly,
+    /// Keep accumulating; the report in flight completes shortly.
+    Hold,
+}
+
+/// `paused`: the watchdog paused motion; `probe_due`: time for the next
+/// probe while paused; `stalled`: a pointer report has been outstanding
+/// longer than a healthy link needs.
+fn motion_gate(paused: bool, probe_due: bool, in_flight: usize, max_in_flight: usize, stalled: bool) -> MotionGate {
+    if in_flight < max_in_flight && (!paused || probe_due) {
+        MotionGate::Send
+    } else if paused || stalled {
+        MotionGate::ModelOnly
+    } else {
+        MotionGate::Hold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the watchdog like the link loop does, every 10 ms for `until` ms,
+    /// over completions (ms, slow). Returns the times it paused and resumed.
+    fn watch(completions: &[(u64, bool)], until: u64) -> Vec<(u64, bool)> {
+        let (mut paused, mut from, mut changes) = (false, 0, Vec::new());
+        for now in (0..=until).step_by(10) {
+            let recent: Vec<_> = completions.iter().filter(|c| c.0 >= from && c.0 <= now).map(|c| (Duration::from_millis(now - c.0), c.1)).collect();
+            let next = keep_paused(paused, None, &recent);
+            if next != paused {
+                paused = next;
+                from = now + 1; // the window is cleared
+                changes.push((now, paused));
+            }
+        }
+        changes
+    }
+
+    #[test]
+    fn one_slow_report_then_sparse_fast_ones_does_not_pause() {
+        // 82 ms once, then hardly any motion.
+        assert_eq!(watch(&[(0, true), (900, false), (2100, false), (2900, false)], 15_000), vec![]);
+        assert_eq!(watch(&[(0, true), (2990, false)], 15_000), vec![]);
+    }
+
+    #[test]
+    fn one_slow_report_then_silence_does_not_pause() {
+        assert_eq!(watch(&[(0, true)], 15_000), vec![]);
+    }
+
+    #[test]
+    fn a_short_burst_of_slow_reports_does_not_pause() {
+        assert_eq!(watch(&[(0, true), (100, true), (200, true), (300, true), (400, false)], 15_000), vec![]);
+        // spread out, but few among many fast ones
+        let v: Vec<_> = (0..100).map(|i| (i * 100, i % 5 == 0)).collect();
+        assert_eq!(watch(&v, 10_000), vec![]);
+    }
+
+    #[test]
+    fn steady_slow_reports_pause() {
+        let v: Vec<_> = (0..=30).map(|i| (i * 100, true)).collect();
+        let w = watch(&v, 3_000);
+        assert_eq!(w, vec![(1_000, true)], "paused once and not resumed");
+    }
+
+    #[test]
+    fn alternating_slow_and_fast_reports_pause() {
+        let v: Vec<_> = (0..=30).map(|i| (i * 100, i % 2 == 0)).collect();
+        assert_eq!(watch(&v, 3_000).first().map(|c| c.1), Some(true));
+        // also when a fast one came first
+        let v: Vec<_> = (0..=30).map(|i| (i * 100, i % 2 == 1)).collect();
+        assert_eq!(watch(&v, 3_000).first().map(|c| c.1), Some(true));
+    }
+
+    #[test]
+    fn a_report_outstanding_for_the_whole_window_pauses() {
+        let ms = Duration::from_millis;
+        assert!(!keep_paused(false, Some(STALL_PAUSE - ms(1)), &[]));
+        assert!(keep_paused(false, Some(STALL_PAUSE), &[]));
+        assert!(keep_paused(true, Some(STALL_PAUSE), &[]));
+    }
+
+    #[test]
+    fn one_fast_probe_resumes() {
+        let ms = Duration::from_millis;
+        assert!(keep_paused(true, None, &[]), "no probe back yet");
+        assert!(keep_paused(true, None, &[(ms(0), true)]));
+        assert!(!keep_paused(true, None, &[(ms(500), true), (ms(0), false)]));
+        let mut v: Vec<_> = (0..=10).map(|i| (i * 100, true)).collect();
+        v.extend([(1_500, true), (2_000, false), (2_100, true)]);
+        assert_eq!(watch(&v, 6_000), vec![(1_000, true), (2_000, false)], "and the old slow ones no longer count");
+    }
+
+    #[test]
+    fn healthy_link_sends_or_waits_for_the_report_in_flight() {
+        assert_eq!(motion_gate(false, false, 0, 1, false), MotionGate::Send);
+        assert_eq!(motion_gate(false, false, 1, 1, false), MotionGate::Hold);
+    }
+
+    #[test]
+    fn a_report_that_never_completes_does_not_hold_the_pointer() {
+        // The first report to a reconnected Mac never completed;
+        // the model stood still and the pointer could not reach the return edge.
+        assert_eq!(motion_gate(false, false, 1, 1, true), MotionGate::ModelOnly);
+        assert_eq!(motion_gate(true, false, 1, 1, true), MotionGate::ModelOnly);
+        assert_eq!(motion_gate(true, true, 1, 1, true), MotionGate::ModelOnly);
+    }
+
+    #[test]
+    fn paused_link_gets_probes_and_the_model_moves_in_between() {
+        assert_eq!(motion_gate(true, true, 0, 1, false), MotionGate::Send);
+        assert_eq!(motion_gate(true, false, 0, 1, false), MotionGate::ModelOnly);
+    }
+
+    #[test]
+    fn stuck_needs_a_long_pause_and_recent_evidence() {
+        let ms = Duration::from_millis;
+        assert!(!link_stuck(STUCK_AFTER - ms(1), ms(0)));
+        assert!(link_stuck(STUCK_AFTER, ms(0)));
+        assert!(!link_stuck(STUCK_AFTER * 10, STUCK_EVIDENCE), "pointer went back to the PC, nothing sent since");
+    }
+}
+
 /// Last part of a device id (the Mac's Bluetooth address), for logs.
 fn addr_tail(id: &str) -> &str {
     id.rsplit('-').next().unwrap_or("?")
@@ -629,23 +800,29 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // Re-run the connection-state pass at this instant (debounce, retries).
     let mut recheck_at: Option<Instant> = None;
     let mut last_status_check = Instant::now();
-    // Watchdog for the link to the Mac with the pointer: completions slower
-    // than `slow` since `slow_since` (no recovery in between) pause pointer
-    // motion after STALL_PAUSE; a probe report then goes out every
-    // PROBE_EVERY until completions are fast again.
-    const STALL_PAUSE: Duration = Duration::from_secs(3);
+    // Watchdog for the link to the Mac with the pointer (`keep_paused`): when
+    // its pointer reports stay slow, pointer motion is paused; a probe report
+    // then goes out every PROBE_EVERY until one completes fast again.
     const PROBE_EVERY: Duration = Duration::from_millis(500);
-    let mut slow_since: Option<Instant> = None;
-    let mut good_streak = 0u32;
+    // Completed pointer reports of the last STALL_PAUSE: when, slow.
+    let mut recent: std::collections::VecDeque<(Instant, bool)> = Default::default();
     let mut motion_paused = false;
     let mut last_probe = Instant::now();
+    // When motion was paused, when the link last looked slow, and whether
+    // this episode was reported as stuck.
+    let mut paused_since = Instant::now();
+    let mut last_slow = Instant::now();
+    let mut stuck_reported = false;
     let (mut dx, mut dy) = (0i32, 0i32);
     let mut last_pointer = (bounds.w / 2.0, bounds.h / 2.0);
     let mut notify_errors = 0u64;
+    let mut notify_errors_logged = 0u64;
     // diagnostics (counts only)
     let mut stat_t = Instant::now();
     let (mut st_moves_in, mut st_reports, mut st_motion) = (0u64, 0u64, 0u64);
     let mut st_inflight_max = 0usize;
+    // Pointer moves applied to the model without a report (stalled link).
+    let mut st_model_only = 0u64;
     let mut last_latency: Option<u16> = None;
     // After a long idle the link may be slower than its parameters say for a
     // moment: send at half rate until this instant.
@@ -671,17 +848,14 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     // Pointer reports wait while one is in flight, so a key report never
     // queues behind more than one pointer report; keys are never held back.
     const MAX_INFLIGHT: usize = 1;
-    // Watchdog thresholds (see `slow_since`): a pointer report completing
-    // slower than SLOW_FACTOR intervals (at least SLOW_MIN_MS), or still
-    // outstanding after STALLED_NOTIFY, is slow; CLEAR_AFTER fast ones in a
-    // row clear the alarm, RESUME_AFTER fast probes end a pause.
+    // Watchdog (see `keep_paused`): a pointer report completing slower than
+    // SLOW_FACTOR intervals (at least SLOW_MIN_MS) is slow; one outstanding
+    // for STALLED_NOTIFY no longer holds back the model (`motion_gate`).
     // Completion only means "queued", so this cannot see every backlog
     // (multi-second lag with 8 ms completions).
     const SLOW_FACTOR: f64 = 4.0;
     const SLOW_MIN_MS: f64 = 60.0;
     const STALLED_NOTIFY: Duration = Duration::from_millis(250);
-    const CLEAR_AFTER: u32 = 5;
-    const RESUME_AFTER: u32 = 3;
     // Longest pointer report rate to a link with peripheral latency > 0:
     // one report per LATENCY_CAP_MS (30/s).
     const LATENCY_CAP_MS: f64 = 1000.0 / 30.0;
@@ -950,10 +1124,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             match op.Status() {
                 Ok(windows_future::AsyncStatus::Started) => {
                     // A pointer report outstanding this long: the link is not
-                    // taking data (counts as a slow completion).
+                    // taking data.
                     if !*is_key && sent_at.elapsed() >= STALLED_NOTIFY {
-                        good_streak = 0;
-                        slow_since.get_or_insert_with(Instant::now);
+                        last_slow = Instant::now();
                     }
                     break;
                 }
@@ -987,20 +1160,11 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     // Watchdog (pointer reports only; conservative thresholds:
                     // a healthy link completes in about one interval).
                     if !*is_key {
-                        let slow = (SLOW_FACTOR * iv).max(SLOW_MIN_MS);
-                        if lat > slow {
-                            good_streak = 0;
-                            slow_since.get_or_insert_with(Instant::now);
-                        } else {
-                            good_streak += 1;
-                            if good_streak >= if motion_paused { RESUME_AFTER } else { CLEAR_AFTER } {
-                                slow_since = None;
-                                if std::mem::take(&mut motion_paused) {
-                                    let who = connected.as_ref().map(|(i, _)| addr_tail(i).to_string()).unwrap_or_default();
-                                    log(format!("link to {who} drains again; resuming pointer reports"));
-                                }
-                            }
+                        let slow = lat > (SLOW_FACTOR * iv).max(SLOW_MIN_MS);
+                        if slow {
+                            last_slow = now_done;
                         }
+                        recent.push_back((now_done, slow));
                     }
                     if op.GetResults().and_then(|r| r.Status()).map(|s| s != GattCommunicationStatus::Success).unwrap_or(true) {
                         notify_errors += 1;
@@ -1009,6 +1173,34 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 _ => notify_errors += 1,
             }
             inflight.pop_front();
+        }
+        // ---- watchdog: pause pointer motion to a link that stays slow (a
+        // probe, the latest position, still goes out every PROBE_EVERY)
+        while recent.front().is_some_and(|o| o.0.elapsed() > STALL_PAUSE) {
+            recent.pop_front();
+        }
+        let outstanding = inflight.iter().find(|(op, _, is_key)| !*is_key && matches!(op.Status(), Ok(windows_future::AsyncStatus::Started))).map(|e| e.1.elapsed());
+        let seen: Vec<(Duration, bool)> = recent.iter().map(|o| (o.0.elapsed(), o.1)).collect();
+        let pause = keep_paused(motion_paused, outstanding, &seen) && (motion_paused || connected.is_some());
+        if pause != motion_paused {
+            motion_paused = pause;
+            let who = connected.as_ref().map(|(i, _)| addr_tail(i).to_string()).unwrap_or_default();
+            if pause {
+                paused_since = Instant::now();
+                stuck_reported = false;
+                let why = match outstanding {
+                    Some(t) if t >= STALL_PAUSE => format!("a pointer report not completed for {:.1} s", t.as_secs_f64()),
+                    _ => format!("{} of {} notify completions slow in the last {} s", seen.iter().filter(|o| o.1).count(), seen.len(), STALL_PAUSE.as_secs()),
+                };
+                log(format!("link to {who} is not draining ({why}); pausing pointer reports"));
+            } else {
+                log(format!("link to {who} drains again; resuming pointer reports"));
+            }
+            recent.clear();
+        }
+        if let Some((id, _)) = connected.as_ref().filter(|_| motion_paused && !stuck_reported && link_stuck(paused_since.elapsed(), last_slow.elapsed())) {
+            stuck_reported = true;
+            log(format!("link to {} has not recovered {} s after pointer reports were paused: stuck", addr_tail(id), paused_since.elapsed().as_secs()));
         }
         // The router sends the pointer to a Mac: make it the one that gets
         // the reports (the previous Mac already released everything).
@@ -1036,8 +1228,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                         last_latency = None;
                         last_param_poll = Instant::now() - Duration::from_secs(1); // read this link's parameters now
                         pace_factor = 1.0;
-                        slow_since = None;
-                        good_streak = 0;
+                        recent.clear();
                         motion_paused = false;
                         latency_capped = false;
                         last_snapshot.clear(); // report the new active Mac
@@ -1128,12 +1319,6 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             pace_ms *= 2.0;
         }
         let pace = Duration::from_secs_f64(pace_ms / 1000.0);
-        // Pause pointer motion to a link that stayed slow for STALL_PAUSE;
-        // a probe (the latest position) still goes out every PROBE_EVERY.
-        if !motion_paused && slow_since.is_some_and(|t| t.elapsed() >= STALL_PAUSE) {
-            motion_paused = true;
-            log(format!("link to {} is not draining (slow notify completions for {} s); pausing pointer reports", addr_tail(&host_id), STALL_PAUSE.as_secs()));
-        }
         let now_ms = t0.elapsed().as_millis() as u64;
         if matches!(msg, Some(Msg::MouseMove { .. })) {
             st_moves_in += 1;
@@ -1170,17 +1355,27 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         // Fixed period while moving (no faster than one report per `pace`);
         // after an idle pause the first report goes out at once.
         let now_t = Instant::now();
-        let motion_ok = !motion_paused || last_probe.elapsed() >= PROBE_EVERY;
-        if (dx != 0 || dy != 0) && motion_ok && now_t >= next_tick && inflight.iter().filter(|e| !e.2).count() < MAX_INFLIGHT {
-            if motion_paused {
-                last_probe = now_t;
+        // A link that takes no reports must not hold the pointer: motion then
+        // moves only the model (no report), so the return edge still works.
+        let mut model_only_at: Option<usize> = None;
+        if (dx != 0 || dy != 0) && now_t >= next_tick {
+            let in_flight = inflight.iter().filter(|e| !e.2).count();
+            let stalled = inflight.iter().any(|e| !e.2 && e.1.elapsed() >= STALLED_NOTIFY);
+            let gate = motion_gate(motion_paused, last_probe.elapsed() >= PROBE_EVERY, in_flight, MAX_INFLIGHT, stalled);
+            if gate != MotionGate::Hold {
+                if gate == MotionGate::ModelOnly {
+                    model_only_at = Some(todo.len());
+                } else if motion_paused {
+                    last_probe = now_t;
+                }
+                next_tick = if now_t.duration_since(next_tick) < pace { next_tick + pace } else { now_t + pace };
+                todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
+                dx = 0;
+                dy = 0;
             }
-            next_tick = if now_t.duration_since(next_tick) < pace { next_tick + pace } else { now_t + pace };
-            todo.push(Msg::MouseMove { dx: dx.clamp(-32767, 32767) as i16, dy: dy.clamp(-32767, 32767) as i16 });
-            dx = 0;
-            dy = 0;
         }
-        for m in todo {
+        for (ti, m) in todo.into_iter().enumerate() {
+            let model_only = model_only_at == Some(ti);
             if matches!(m, Msg::Enter { .. }) && p.pointer_mode == PointerMode::Relative {
                 hid.sync_relative_origin();
             }
@@ -1188,6 +1383,10 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             for i in o.inject {
                 if let edgewalker_core::receiver::Inject::MoveTo { x, y, .. } = i {
                     last_pointer = (x, y);
+                }
+                if model_only {
+                    st_model_only += 1;
+                    continue;
                 }
                 if let Some(r) = hid.apply(i) {
                     let client = match r {
@@ -1229,12 +1428,13 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             let secs = stat_t.elapsed().as_secs_f64();
             if st_moves_in > 0 {
                 log(format!(
-                    "rate: {} latency {:?}, hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms (factor {:.2}{}), inflight max {}, notify completion avg {:.1} ms max {:.1} ms, completion gaps >25ms {:.0}%, notify errors {}",
+                    "rate: {} latency {:?}, hook moves {:.0}/s, motion reports {:.0}/s, all reports {:.0}/s, pace {:.1} ms (factor {:.2}{}), inflight max {}, notify completion avg {:.1} ms max {:.1} ms, completion gaps >25ms {:.0}%, notify errors {}{}",
                     addr_tail(&host_id), last_latency,
                     st_moves_in as f64 / secs, st_motion as f64 / secs, st_reports as f64 / secs, pace.as_secs_f64() * 1000.0,
                     pace_factor, if motion_paused { ", paused" } else { "" }, st_inflight_max,
                     if st_lat_n > 0 { st_lat_sum / st_lat_n as f64 } else { 0.0 }, st_lat_max,
-                    if st_done_n > 0 { st_done_gaps as f64 * 100.0 / st_done_n as f64 } else { 0.0 }, notify_errors
+                    if st_done_n > 0 { st_done_gaps as f64 * 100.0 / st_done_n as f64 } else { 0.0 }, notify_errors,
+                    if st_model_only > 0 { format!(", {st_model_only} moves not sent (link takes no reports)") } else { String::new() }
                 ));
             }
             if st_keys > 0 {
@@ -1250,13 +1450,17 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
             st_reports = 0;
             st_motion = 0;
             st_inflight_max = 0;
+            st_model_only = 0;
             st_lat_sum = 0.0;
             st_lat_n = 0;
             st_lat_max = 0.0;
             st_done_n = 0;
             st_done_gaps = 0;
         }
-        if notify_errors > 0 && notify_errors % 100 == 1 {
+        // Once per count: this ran on every loop pass while the count stood
+        // at 1 and filled the log (6000 lines in 74 s).
+        if notify_errors > 0 && notify_errors % 100 == 1 && notify_errors != notify_errors_logged {
+            notify_errors_logged = notify_errors;
             log(format!("notify failures so far: {notify_errors}"));
         }
     }

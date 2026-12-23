@@ -66,7 +66,10 @@
   nav .spacer { flex: 1; }
 
   /* pages */
-  main { overflow-y: auto; padding: 22px 28px 28px 8px; }
+  /* Scrolls with the wheel, touch and keys when the window cannot grow
+     enough; no scrollbar is drawn. */
+  main { overflow-y: auto; padding: 22px 28px 28px 8px; scrollbar-width: none; }
+  main::-webkit-scrollbar { display: none; }
   section[hidden] { display: none; }
   h1 { font: 600 28px/1.2 "Segoe UI Variable Display", "Segoe UI", sans-serif; margin: 0 0 4px; letter-spacing: -0.01em; }
   .lede { color: var(--text-2); margin: 0 0 20px; max-width: 60ch; }
@@ -111,15 +114,29 @@
   /* switched off (between two Macs): muted and dashed, the pointer stops */
   .seam.cut { background: repeating-linear-gradient(to bottom, var(--text-2) 0 6px, transparent 6px 11px); opacity: .7; }
   .seam.cut.h { background: repeating-linear-gradient(to right, var(--text-2) 0 6px, transparent 6px 11px); }
+  /* the shared edge where a shortened crossing does not reach: a wall */
+  .seam.wall { background: var(--text-2); opacity: .8; }
+  /* the two ends of a crossing: drag along the line */
+  .seam-end { position: absolute; z-index: 7; cursor: ns-resize; touch-action: none; }
+  .seam-end.h { cursor: ew-resize; }
+  .seam-end::before {
+    content: ""; position: absolute; box-sizing: border-box; background: var(--pointer);
+    border: 1px solid var(--indigo); border-radius: 3px; left: 2px; right: 2px; top: var(--at); height: 6px;
+  }
+  .seam-end.h::before { top: 2px; bottom: 2px; left: var(--at); right: auto; width: 6px; height: auto; }
+  .seam-end:hover::before, .seam-end.live::before { background: var(--indigo-soft); }
   /* hover area around a Mac-to-Mac seam; drags start on the screen below */
-  .seam-hit { position: absolute; z-index: 6; cursor: grab; }
+  .seam-hit { position: absolute; cursor: grab; }
+  /* beside the line, so it never covers the line's ends */
   .seam-hit button {
-    all: unset; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    all: unset; position: absolute; z-index: 8; left: calc(50% + 7px); top: 50%; transform: translateY(-50%);
     padding: 3px 10px; border-radius: 5px; border: 1px solid var(--stroke); background: var(--screen); color: var(--text);
     font-size: 12px; white-space: nowrap; cursor: default; box-shadow: 0 4px 12px rgba(0, 0, 0, .18);
     opacity: 0; pointer-events: none; transition: opacity .12s;
   }
-  .seam-hit:hover button, .seam-hit button:focus-visible { opacity: 1; pointer-events: auto; }
+  .seam-hit.left button { left: auto; right: calc(50% + 7px); }
+  .seam-hit.h button { left: 50%; top: calc(50% + 7px); transform: translateX(-50%); }
+  .seam-hit:hover button, .seam-hit button:focus-visible, .seam-end.tight:hover ~ .seam-hit button { opacity: 1; pointer-events: auto; }
   .seam-hit button:hover { border-color: var(--indigo-soft); }
   .cursor {
     position: absolute; width: 26px; height: 26px; pointer-events: none; z-index: 5;
@@ -229,7 +246,7 @@
   <!-- Home -->
   <section id="home">
     <h1>Home</h1>
-    <p class="lede">The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a Mac to put it where it sits on your desk. Point at the line between two Macs to stop the pointer crossing there.</p>
+    <p class="lede">The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a Mac to put it where it sits on your desk. Drag an end of a yellow line to shorten where the pointer crosses. Point at the line between two Macs to stop the pointer crossing there.</p>
     <div class="stage" id="stage">
       <div class="ghost" id="ghost" hidden></div>
       <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 6.2-6.4 2.2-2.2 6.4z" fill="#facc15" stroke="#3730a3" stroke-width="1.8" stroke-linejoin="round"/></svg>
@@ -471,7 +488,7 @@ function seams(sc) {
     const a = sc[i], b = sc[j];
     const macs = !a.pc && !b.pc, cut = macs && isCut(a.id, b.id);
     if (!cut && (!a.online || !b.online)) continue;
-    const pair = macs ? { a: a.id, b: b.id, cut } : {};
+    const pair = { a: a.pc ? S.pcId : a.id, b: b.pc ? S.pcId : b.id, names: `${a.name} and ${b.name}`, macs, cut };
     for (const [p, q] of [[a, b], [b, a]]) {
       if (Math.abs(p.x + p.w - q.x) < 1) { const lo = Math.max(p.y, q.y), hi = Math.min(p.y + p.h, q.y + q.h); if (hi - lo > 1) out.push({ x: q.x, y: lo, w: 0, h: hi - lo, ...pair }); }
       if (Math.abs(p.y + p.h - q.y) < 1) { const lo = Math.max(p.x, q.x), hi = Math.min(p.x + p.w, q.x + q.w); if (hi - lo > 1) out.push({ x: lo, y: q.y, w: hi - lo, h: 0, ...pair }); }
@@ -492,12 +509,94 @@ function seamPress(e) {
   const under = document.elementsFromPoint(e.clientX, e.clientY).find(el => el.classList.contains("scr") && el.dataset.id);
   if (under) startDrag(e, under);
 }
+// The part of a seam the pointer crosses, as fractions of the shared edge
+// (top to bottom, left to right). `live` is the one being changed now; it
+// wins over the saved ones until it is sent.
+let lastTap = null; // press on a handle without moving it: { key, t }, for the double-click
+let live = null; // { m, end, lo, hi, was, paint, dragging }
+const samePair = (r, m) => (r.a === m.a && r.b === m.b) || (r.a === m.b && r.b === m.a);
+function rangeOf(m) {
+  const r = live && samePair(live.m, m) ? live : (S.seamRanges || []).find(r => samePair(r, m));
+  return r ? { lo: r.lo, hi: r.hi } : { lo: 0, hi: 1 };
+}
+function moveEnd(v) {
+  const min = Math.min(1, Math.max(S.seamMin.part, S.seamMin.units / (live.m.w || live.m.h)));
+  if (live.end === "lo") live.lo = Math.max(0, Math.min(live.hi - min, v)); else live.hi = Math.min(1, Math.max(live.lo + min, v));
+  live.paint();
+}
+// Send the changed crossing, once, if it changed.
+function commitLive() {
+  const l = live;
+  live = null;
+  if (l && (Math.abs(l.lo - l.was.lo) > 1e-4 || Math.abs(l.hi - l.was.hi) > 1e-4)) setRange(l.m, l.lo, l.hi);
+}
+function setRange(m, lo, hi) {
+  lo = +lo.toFixed(4); hi = +hi.toFixed(4);
+  S.seamRanges = (S.seamRanges || []).filter(r => !samePair(r, m));
+  if (lo > 0 || hi < 1) S.seamRanges.push({ a: m.a, b: m.b, lo, hi });
+  send("seamRange", { value: { a: m.a, b: m.b, lo, hi } });
+}
+// A handle at the `end` ("lo" or "hi") of seam `m`; `paint` redraws the seam.
+function seamEnd(m, end, paint) {
+  const h = document.createElement("div"), horiz = !!m.w, len = m.w || m.h;
+  h.className = "seam-end" + (horiz ? " h" : "");
+  h.dataset.focus = [m.a, m.b].sort().join("|") + "|" + end;
+  h.tabIndex = 0;
+  h.title = "Drag to choose where the pointer crosses. Double-click for the whole edge.";
+  h.setAttribute("role", "slider");
+  h.setAttribute("aria-orientation", horiz ? "horizontal" : "vertical");
+  h.setAttribute("aria-valuemin", 0); h.setAttribute("aria-valuemax", 100);
+  h.setAttribute("aria-label", `${horiz ? (end === "lo" ? "Left" : "Right") : (end === "lo" ? "Top" : "Bottom")} end of the crossing between ${m.names}. Arrow keys move it.`);
+  const begin = dragging => { const was = rangeOf(m); live = { m, end, ...was, was, paint, dragging }; };
+  const at = e => (horiz ? e.clientX : e.clientY);
+  h.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || drag) return;
+    commitLive();
+    // Not `dblclick`: the handle may be redrawn between the two clicks.
+    if (lastTap && lastTap.key === h.dataset.focus && e.timeStamp - lastTap.t < 500) {
+      lastTap = null;
+      const r = rangeOf(m);
+      if (r.lo > 0 || r.hi < 1) { setRange(m, 0, 1); layout(); }
+      return;
+    }
+    begin(true);
+    const from = at(e), v0 = live[end];
+    let moved = false;
+    h.classList.add("live");
+    try { h.setPointerCapture(e.pointerId); } catch {}
+    const move = e => { moved = moved || Math.abs(at(e) - from) > 2; if (moved && live) moveEnd(v0 + (at(e) - from) / view.k / len); };
+    const done = e => {
+      h.removeEventListener("pointermove", move);
+      h.removeEventListener("pointerup", done);
+      h.removeEventListener("pointercancel", done);
+      h.classList.remove("live");
+      lastTap = moved ? null : { key: h.dataset.focus, t: e.timeStamp };
+      if (e.type === "pointerup") commitLive(); else live = null;
+      layout(); // catches up with anything that changed meanwhile
+    };
+    h.addEventListener("pointermove", move);
+    h.addEventListener("pointerup", done);
+    h.addEventListener("pointercancel", done);
+  });
+  // Keys: 2 % a step (Shift: 10 %); sent when the key is let go.
+  h.addEventListener("keydown", e => {
+    const d = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
+    if (!d || live?.dragging) return;
+    e.preventDefault();
+    if (!live || live.end !== end || !samePair(live.m, m)) { commitLive(); begin(false); }
+    moveEnd(live[end] + d * (e.shiftKey ? 0.1 : 0.02));
+  });
+  const keysDone = () => { if (live && !live.dragging) commitLive(); };
+  h.addEventListener("keyup", e => { if (e.key.startsWith("Arrow")) keysDone(); });
+  h.addEventListener("blur", keysDone);
+  return h;
+}
 function layout() {
   if (!S || !S.pc) return;
   const st = $("stage");
   if (!st.clientWidth) return; // Home is hidden; show() lays it out later
   const sc = screens();
-  if (!drag) view = fitView(sc, st);
+  if (!drag && !live) view = fitView(sc, st);
   const keep = new Set(sc.map(r => r.key));
   for (const [k, el] of els) if (!keep.has(k)) { el.remove(); els.delete(k); }
   for (const r of sc) {
@@ -517,30 +616,56 @@ function layout() {
     el.setAttribute("aria-label", r.pc ? `${r.name}, this PC` : `${r.name}, ${r.online ? "connected" : "not connected"}. Arrow keys move it.`);
     setBox(el, r);
   }
-  const focused = document.activeElement?.closest?.(".seam-hit")?.dataset.pair; // redrawn below: keep focus
-  st.querySelectorAll(".seam, .seam-hit").forEach(e => e.remove());
-  if (!drag) for (const m of seams(sc)) {
-    const box = (el, t) => { // along the shared edge, `t` px thick, centred on it
-      el.style.left = px(m.x * view.k + view.ox - (m.w ? 0 : t / 2)); el.style.top = px(m.y * view.k + view.oy - (m.h ? 0 : t / 2));
-      el.style.width = px(m.w ? m.w * view.k : t); el.style.height = px(m.h ? m.h * view.k : t);
+  const focused = document.activeElement?.closest?.(".seam-group [data-focus]")?.dataset.focus; // redrawn below: keep focus
+  // While an end is being moved its elements stay: it holds the pointer or the focus.
+  if (!live) st.querySelectorAll(".seam-group").forEach(e => e.remove());
+  if (!drag && !live) for (const m of seams(sc)) {
+    const s0 = m.w ? m.x * view.k + view.ox : m.y * view.k + view.oy, len = (m.w || m.h) * view.k;
+    const box = (el, t, from = s0, to = s0 + len) => { // along the shared edge, `t` px thick, centred on it
+      el.style.left = px(m.w ? from : m.x * view.k + view.ox - t / 2); el.style.top = px(m.w ? m.y * view.k + view.oy - t / 2 : from);
+      el.style.width = px(m.w ? to - from : t); el.style.height = px(m.w ? t : to - from);
     };
-    const e = document.createElement("div");
-    e.className = "seam" + (m.cut ? " cut" : "") + (m.w ? " h" : "");
-    box(e, 4);
-    st.insertBefore(e, $("ghost"));
-    if (!m.a) continue; // edges with this PC are not switchable
+    const group = document.createElement("div");
+    group.className = "seam-group";
+    st.insertBefore(group, $("ghost"));
+    const line = cls => { const e = document.createElement("div"); e.className = "seam" + cls + (m.w ? " h" : ""); group.append(e); return e; };
+    if (m.cut) box(line(" cut"), 4);
+    else {
+      const wall = line(" wall"), open = line(""), T = 14, L = 14, G = 6; // handle: thickness, length, drawn grip
+      box(wall, 4);
+      const paint = () => {
+        const { lo, hi } = rangeOf(m), p = s0 + lo * len, q = s0 + hi * len, mid = (p + q) / 2;
+        wall.hidden = lo <= 0 && hi >= 1;
+        box(open, 4, p, q);
+        // Handles lie inside the line; on a short one they meet in its middle.
+        const a = Math.min(p, mid - L), b = Math.max(q, mid + L);
+        box(first, T, a, a + L); first.style.setProperty("--at", Math.min(p, mid - G) - a + "px");
+        box(last, T, b - L, b); last.style.setProperty("--at", Math.max(q - G, mid) - (b - L) + "px");
+        for (const [h, v] of [[first, lo], [last, hi]]) {
+          h.classList.toggle("tight", len < 3 * L);
+          h.setAttribute("aria-valuenow", Math.round(v * 100));
+          h.setAttribute("aria-valuetext", `Crosses from ${Math.round(lo * 100)}% to ${Math.round(hi * 100)}% of the shared edge`);
+        }
+      };
+      const first = seamEnd(m, "lo", paint), last = seamEnd(m, "hi", paint);
+      group.append(first, last);
+      paint();
+      for (const h of [first, last]) if (h.dataset.focus === focused) h.focus();
+    }
+    if (!m.macs) continue; // edges with this PC are not switchable
     const hit = document.createElement("div");
-    hit.className = "seam-hit";
-    hit.dataset.pair = [m.a, m.b].sort().join("|");
+    hit.className = "seam-hit" + (m.w ? " h" : "");
     const label = m.cut ? "Let the pointer cross here" : "Stop the pointer crossing here";
     hit.innerHTML = `<button type="button" aria-label="${label}">${label}</button>`;
     const btn = hit.firstChild;
+    btn.dataset.focus = [m.a, m.b].sort().join("|");
     btn.addEventListener("pointerdown", ev => ev.stopPropagation());
     btn.onclick = () => setSeam(m.a, m.b, m.cut);
     hit.addEventListener("pointerdown", seamPress);
     box(hit, 16);
-    st.insertBefore(hit, $("ghost"));
-    if (hit.dataset.pair === focused) btn.focus();
+    group.append(hit);
+    if (!m.w && btn.getBoundingClientRect().right > st.getBoundingClientRect().right) hit.classList.add("left");
+    if (btn.dataset.focus === focused) btn.focus();
   }
   const act = (S.macs || []).find(m => m.active);
   const on = S.target === "remote" && act ? sc.find(r => r.key === act.id) : sc[0];

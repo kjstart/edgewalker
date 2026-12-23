@@ -876,6 +876,50 @@ mod tests {
         assert!(d.actions.iter().any(|a| matches!(a, Action::ShowCursorAt { x: 1917, y } if (*y - 450).abs() <= 1)));
     }
 
+    /// The router (PC side) and the receiver model (Mac side) keep to a
+    /// shortened crossing, PC to Mac and Mac to Mac.
+    #[test]
+    fn shortened_crossings_both_ways() {
+        use crate::layout::{SeamRange, PC_ID};
+        use crate::receiver::{Bounds, Receiver, ReceiverConfig};
+        let mut r = three_macs();
+        let seam = |a: &str, b: &str, lo, hi| SeamRange { a: a.into(), b: b.into(), lo, hi };
+        // PC-A: top third of the shared 900; A-B: its lower half
+        r.cfg.layout.set_ranges(&[seam(PC_ID, "a", 0.0, 1.0 / 3.0), seam("a", "b", 0.5, 1.0)]);
+        // PC side: a wall at y=450, open at y=200
+        r.handle(Input::MouseMove { x: 1000, y: 450 }, 1000);
+        assert!(!r.handle(Input::MouseMove { x: 1919, y: 450 }, 1000).swallow);
+        assert_eq!(r.target(), Target::Local);
+        // sliding up along the edge crosses where the open part starts
+        assert!(!r.handle(Input::MouseMove { x: 1919, y: 302 }, 1001).swallow);
+        assert!(r.handle(Input::MouseMove { x: 1919, y: 299 }, 1002).swallow);
+        assert_eq!(r.remote_screen(), Some(1));
+        // Mac side: the model on A with the exits of the same layout
+        let mut m = Receiver::new(ReceiverConfig::default(), Bounds { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 });
+        m.set_accepting(true);
+        let exits = r.layout().exits(1, |_| true);
+        let mut push = |y: f64, dx: i16| {
+            m.set_exits(Some(exits.clone()));
+            m.handle(Msg::Enter { screen: 1, edge: Edge::Left, pos: (y / 899.0 * 65535.0) as u16, warp: true }, 0, (0.0, 0.0));
+            m.handle(Msg::MouseMove { dx, dy: 0 }, 1, (0.0, 0.0)).reply
+        };
+        assert!(push(450.0, -50).is_empty());
+        assert!(push(200.0, 3000).is_empty());
+        let to_b = push(600.0, 3000);
+        let to_pc = push(200.0, -50);
+        let ret = |v: &[Msg]| match v { [Msg::Returned { edge, pos }] => (*edge, *pos), _ => panic!("{v:?}") };
+        let (edge, pos) = ret(&to_b);
+        r.handle(Input::RemoteReturned { edge, pos }, 1100);
+        assert_eq!(r.remote_screen(), Some(2));
+        r.handle(Input::RemoteReturned { edge: Edge::Left, pos: 1000 }, 1150);
+        assert_eq!(r.remote_screen(), Some(2), "wall from B's side");
+        r.handle(Input::RemoteReturned { edge: Edge::Left, pos: 60000 }, 1200);
+        assert_eq!(r.remote_screen(), Some(1));
+        let (edge, pos) = ret(&to_pc);
+        r.handle(Input::RemoteReturned { edge, pos }, 1300);
+        assert_eq!(r.target(), Target::Local);
+    }
+
     #[test]
     fn arrangement_top_half_and_offline_macs() {
         let mut r = three_macs();

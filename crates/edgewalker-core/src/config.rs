@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::keymap::{Chord, ModifierMap};
-use crate::layout::{LRect, Layout, Screen};
+use crate::layout::{LRect, Layout, Screen, SeamRange};
 use crate::protocol::Edge;
 use crate::router::RouterConfig;
 
@@ -107,6 +107,10 @@ pub struct Settings {
     /// An entry goes away once the two no longer touch, so placing them
     /// side by side again joins them again.
     pub seam_cuts: Vec<[String; 2]>,
+    /// Crossings the person shortened: the pointer passes between those two
+    /// screens only through `lo..hi` of the stretch they share. No entry =
+    /// the whole stretch. Goes away like `seam_cuts`.
+    pub seam_ranges: Vec<SeamRange>,
 }
 
 impl Settings {
@@ -171,6 +175,7 @@ impl Settings {
             }
         }
         l.cut = self.seam_cuts.iter().map(|[a, b]| (a.clone(), b.clone())).collect();
+        l.set_ranges(&self.seam_ranges);
         l
     }
 
@@ -182,10 +187,21 @@ impl Settings {
         }
     }
 
-    /// Drop switched-off edges whose Macs no longer touch (moved apart,
-    /// resized or forgotten).
+    /// Let the pointer cross between screens `a` and `b` (device ids or
+    /// `layout::PC_ID`) only through `lo..hi` of the stretch they share in
+    /// `l`, the current arrangement; 0..1 = all of it. False = refused:
+    /// unknown screens, not touching, or no proper range.
+    pub fn set_seam_range(&mut self, l: &Layout, a: &str, b: &str, lo: f64, hi: f64) -> bool {
+        let Ok(r) = l.fitted(a, b, lo, hi) else { return false };
+        self.seam_ranges.retain(|r| !r.is_pair(a, b));
+        self.seam_ranges.extend(r);
+        true
+    }
+
+    /// Drop switched-off edges and shortened crossings whose screens no
+    /// longer touch (moved apart, resized or forgotten).
     pub fn prune_seams(&mut self, pc_w: f64, pc_h: f64) {
-        if self.seam_cuts.is_empty() {
+        if self.seam_cuts.is_empty() && self.seam_ranges.is_empty() {
             return;
         }
         let l = self.layout(pc_w, pc_h);
@@ -193,6 +209,7 @@ impl Settings {
             (Some(i), Some(j)) => l.touching(i, j),
             _ => false,
         });
+        self.seam_ranges.retain(|r| l.fitted(&r.a, &r.b, 0.0, 1.0).is_ok());
     }
 
     /// Convert 0.12.0 places (PC physical pixels, Macs sized display /
@@ -244,6 +261,7 @@ impl Settings {
         self.host_layout.clear();
         self.host_settings.clear();
         self.seam_cuts.clear();
+        self.seam_ranges.clear();
     }
 
     pub fn forget_host(&mut self, id: &str) {
@@ -255,6 +273,7 @@ impl Settings {
         self.host_layout.remove(id);
         self.host_settings.remove(id);
         self.seam_cuts.retain(|[a, b]| a != id && b != id);
+        self.seam_ranges.retain(|r| r.a != id && r.b != id);
     }
 }
 
@@ -279,6 +298,7 @@ impl Default for Settings {
             layout_units: 0,
             host_settings: Default::default(),
             seam_cuts: Vec::new(),
+            seam_ranges: Vec::new(),
         }
     }
 }
@@ -359,6 +379,9 @@ mod tests {
         // unknown fields / partial files fall back to defaults
         let s3: Settings = serde_json::from_str(r#"{"remote_edge":"Left","identity_secret":"00","trusted_peer":null}"#).unwrap();
         assert_eq!(s3.remote_edge, Edge::Left);
+        // fields of removed features (0.16-0.18) do not stop a file from loading
+        let s4: Settings = serde_json::from_str(r#"{"remote_edge":"Left","seam_cuts":[["a","b"]],"auto_reset_bluetooth":true,"idle_link_power_saving":true,"link_keepalive":true}"#).unwrap();
+        assert_eq!((s4.remote_edge, s4.seam_cuts.len()), (Edge::Left, 1));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -434,6 +457,53 @@ mod tests {
         s.set_seam("a", "b", false);
         s.forget_host("a");
         assert!(s.seam_cuts.is_empty());
+    }
+
+    #[test]
+    fn shortened_crossings_are_checked_saved_and_dropped() {
+        use crate::layout::PC_ID;
+        let pc = (1920.0, 1080.0);
+        let mut s = Settings::default();
+        s.add_host("a".into());
+        s.add_host("b".into());
+        s.host_layout.insert("a".into(), [1920.0, 0.0]);
+        s.host_layout.insert("b".into(), [1920.0, 982.0]); // below a; touches the PC over 98
+        let l = s.layout(pc.0, pc.1);
+        // refused: unknown, same screen, bad numbers
+        for (a, b, lo, hi) in [("a", "x", 0.0, 0.5), ("a", "a", 0.0, 0.5), (PC_ID, PC_ID, 0.0, 0.5), ("a", PC_ID, 0.6, 0.4), ("a", PC_ID, f64::NAN, 0.4), ("a", PC_ID, 0.0, f64::INFINITY)] {
+            assert!(!s.set_seam_range(&l, a, b, lo, hi), "{a} {b} {lo} {hi}");
+        }
+        assert!(s.seam_ranges.is_empty());
+        assert!(s.set_seam_range(&l, "a", PC_ID, 0.0, 0.3));
+        assert!(s.set_seam_range(&l, "a", "b", 0.5, 0.5001));
+        assert!((s.seam_ranges[1].hi - 0.6).abs() < 1e-9, "minimum length");
+        // one entry per pair, either order; the whole stretch is not stored
+        assert!(s.set_seam_range(&l, PC_ID, "a", 0.0, 0.4));
+        assert_eq!(s.seam_ranges.len(), 2);
+        assert!(s.set_seam_range(&l, "b", "a", 0.0, 1.0));
+        assert_eq!(s.seam_ranges, vec![SeamRange { a: PC_ID.into(), b: "a".into(), lo: 0.0, hi: 0.4 }]);
+        // a cut and a range on the same pair do not disturb each other
+        s.set_seam_range(&l, "a", "b", 0.2, 0.7);
+        s.set_seam("a", "b", false);
+        s.prune_seams(pc.0, pc.1);
+        s.set_seam("a", "b", true);
+        assert_eq!(s.seam_ranges.len(), 2);
+        // saved, loaded, applied
+        let s2: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s2.seam_ranges, s.seam_ranges);
+        assert_eq!(s2.layout(pc.0, pc.1).ranges(), &s.seam_ranges[..]);
+        // b moved away: only its entry goes, and it does not come back
+        s.host_layout.insert("b".into(), [1920.0, 1500.0]);
+        s.prune_seams(pc.0, pc.1);
+        assert_eq!(s.seam_ranges.len(), 1);
+        assert!(!s.set_seam_range(&s.layout(pc.0, pc.1), "a", "b", 0.0, 0.5), "not touching");
+        s.host_layout.insert("b".into(), [1920.0, 982.0]);
+        assert_eq!(s.layout(pc.0, pc.1).ranges().len(), 1);
+        s.forget_host("a");
+        assert!(s.seam_ranges.is_empty());
+        // settings written before 0.17
+        let old: Settings = serde_json::from_str(r#"{"hid_hosts":["a","b"],"seam_cuts":[["a","b"]]}"#).unwrap();
+        assert!(old.seam_ranges.is_empty() && old.seam_cuts.len() == 1);
     }
 
     #[test]

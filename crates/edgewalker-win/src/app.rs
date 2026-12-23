@@ -101,6 +101,11 @@ fn now_ms() -> u64 {
     with_app(|a| a.t0.elapsed().as_millis() as u64).unwrap_or(0)
 }
 
+/// For other modules of this crate.
+pub fn log_line(s: impl AsRef<str>) {
+    log(s)
+}
+
 fn log(s: impl AsRef<str>) {
     crate::logfile::write("app", s.as_ref());
 }
@@ -672,6 +677,11 @@ pub fn ui_state() -> Option<serde_json::Value> {
                 })
             }).collect::<Vec<_>>(),
             "seamCuts": s.seam_cuts,
+            // Shortened crossings `{a, b, lo, hi}` as they apply now; `pcId`
+            // stands for this PC in them.
+            "seamRanges": a.router.layout().ranges(),
+            "pcId": edgewalker_core::layout::PC_ID,
+            "seamMin": { "part": edgewalker_core::layout::MIN_CROSSING, "units": edgewalker_core::layout::MIN_CROSSING_UNITS },
             "pairedCount": s.hosts().len(),
             "pairing": crate::hogp::PAIRING.load(Ordering::SeqCst),
             "edge": format!("{:?}", s.remote_edge),
@@ -811,6 +821,18 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
                 true
             });
             if ok == Some(true) {
+                rebuild_router();
+            }
+        }
+        ("seamRange", _) => {
+            // Cross between two touching screens only through a part of the
+            // stretch they share: `{cmd: "seamRange", value: {a, b, lo, hi}}`
+            // (device ids or `pcId`; fractions, 0..1 = all of it).
+            let v = value.and_then(|v| Some((v.get("a")?.as_str()?, v.get("b")?.as_str()?, v.get("lo")?.as_f64()?, v.get("hi")?.as_f64()?)));
+            let Some((x, y, lo, hi)) = v else { return };
+            let ok = with_app(|a| a.settings.set_seam_range(a.router.layout(), x, y, lo, hi));
+            if ok == Some(true) {
+                log(format!("crossing between two screens set to {:.0}-{:.0}% of the shared edge", lo * 100.0, hi * 100.0));
                 rebuild_router();
             }
         }
@@ -980,8 +1002,9 @@ fn make_router(settings: &mut Settings, hosts: &[crate::link::HostState]) -> Res
     let sr = screen_rect();
     let pc = pc_size_scaled();
     settings.migrate_layout(((sr.right - sr.left) as f64, (sr.bottom - sr.top) as f64), pc);
-    // Every layout change comes through here: switched-off edges between
-    // Macs that no longer touch are dropped (callers save the settings).
+    // Every layout change comes through here: switched-off and
+    // shortened crossings of screens that no longer touch are dropped
+    // (callers save the settings).
     settings.prune_seams(pc.0, pc.1);
     let mut cfg = settings.router_config_for(pc.0, pc.1)?;
     crate::hogp::set_host_params(host_params_of(settings));

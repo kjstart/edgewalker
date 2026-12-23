@@ -4,7 +4,10 @@
 //!
 //! The pointer crosses from one screen to another where the two share an
 //! edge segment: the facing edges lie on the same line and their spans
-//! overlap. Everywhere else the pointer stops at the edge.
+//! overlap. Everywhere else the pointer stops at the edge. The crossing
+//! between two screens can be shortened to a part of the stretch they share.
+
+use serde::{Deserialize, Serialize};
 
 use crate::protocol::Edge;
 
@@ -71,6 +74,71 @@ pub struct Layout {
     /// Pairs of Macs (device ids, either order) whose shared edge the person
     /// switched off: the pointer does not cross there.
     pub cut: Vec<(String, String)>,
+    /// Shortened crossings, already fitted to the shared stretches
+    /// (see `set_ranges`).
+    ranges: Vec<SeamRange>,
+}
+
+/// The part of the stretch shared by two screens through which the pointer
+/// crosses, in both directions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeamRange {
+    /// The two screens (either order): a Mac's device id or `PC_ID`.
+    pub a: String,
+    pub b: String,
+    /// Fractions 0..=1 of the shared stretch, in the direction of increasing
+    /// x or y, so they mean the same seen from either screen.
+    pub lo: f64,
+    pub hi: f64,
+}
+
+impl Default for SeamRange {
+    fn default() -> Self {
+        SeamRange { a: String::new(), b: String::new(), lo: 0.0, hi: 1.0 }
+    }
+}
+
+impl SeamRange {
+    pub fn is_pair(&self, a: &str, b: &str) -> bool {
+        (self.a == a && self.b == b) || (self.a == b && self.b == a)
+    }
+}
+
+/// This PC in a `SeamRange`. Device ids come from Windows
+/// (`BluetoothLE#...`) and never look like this.
+pub const PC_ID: &str = "@this-pc";
+
+/// A crossing is never shorter than this fraction of the shared stretch,
+/// nor than this many layout units (or the whole stretch if that is less).
+pub const MIN_CROSSING: f64 = 0.1;
+pub const MIN_CROSSING_UNITS: f64 = 48.0;
+
+/// `lo..hi` made valid for a shared stretch of `len` layout units: inside
+/// 0..=1 and not below the minimum length. None = the whole stretch.
+fn fit_range(len: f64, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    const END: f64 = 0.001; // this close to an end counts as the end
+    let min = MIN_CROSSING.max(MIN_CROSSING_UNITS / len).min(1.0);
+    let (mut lo, mut hi) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
+    if hi - lo < min {
+        lo = lo.min(1.0 - min);
+        hi = lo + min;
+    }
+    if lo < END {
+        lo = 0.0;
+    }
+    if hi > 1.0 - END {
+        hi = 1.0;
+    }
+    (lo > 0.0 || hi < 1.0).then_some((lo, hi))
+}
+
+/// A stretch of one screen's edge shared with screen `with`, layout units.
+struct Shared {
+    with: usize,
+    edge: Edge,
+    lo: f64,
+    hi: f64,
 }
 
 /// Edges closer than this (layout units) count as touching.
@@ -91,11 +159,54 @@ impl Layout {
     }
 
     pub fn pc_only(pc_w: f64, pc_h: f64) -> Layout {
-        Layout { screens: vec![Screen { id: None, rect: LRect { x: 0.0, y: 0.0, w: pc_w, h: pc_h }, online: true }], cut: Vec::new() }
+        Layout { screens: vec![Screen { id: None, rect: LRect { x: 0.0, y: 0.0, w: pc_w, h: pc_h }, online: true }], cut: Vec::new(), ranges: Vec::new() }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.screens.iter().position(|s| s.id.as_deref() == Some(id))
+    }
+
+    /// Like `index_of`, also taking `PC_ID` for this PC.
+    fn index_of_key(&self, key: &str) -> Option<usize> {
+        if key == PC_ID { Some(PC) } else { self.index_of(key) }
+    }
+
+    fn key_of(&self, i: usize) -> Option<&str> {
+        if i == PC { Some(PC_ID) } else { self.screens.get(i)?.id.as_deref() }
+    }
+
+    /// Take over the shortened crossings of `ranges` whose screens touch.
+    /// Call it once all screens are in place: the minimum length depends on
+    /// how much they share.
+    pub fn set_ranges(&mut self, ranges: &[SeamRange]) {
+        self.ranges = ranges.iter().filter_map(|r| self.fitted(&r.a, &r.b, r.lo, r.hi).ok().flatten()).collect();
+    }
+
+    pub fn ranges(&self) -> &[SeamRange] {
+        &self.ranges
+    }
+
+    /// The crossing `lo..hi` between screens `a` and `b` as it would apply
+    /// here. Ok(None) = the whole shared stretch; Err = not a valid request
+    /// (unknown screens, not touching, bad numbers).
+    pub fn fitted(&self, a: &str, b: &str, lo: f64, hi: f64) -> Result<Option<SeamRange>, ()> {
+        let (Some(i), Some(j)) = (self.index_of_key(a), self.index_of_key(b)) else { return Err(()) };
+        let len = self.shared(i, |k| k == j).first().map(|s| s.hi - s.lo).ok_or(())?;
+        if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            return Err(());
+        }
+        Ok(fit_range(len, lo, hi).map(|(lo, hi)| SeamRange { a: a.into(), b: b.into(), lo, hi }))
+    }
+
+    /// The part of the stretch `lo..hi` (layout units, shared by screens `i`
+    /// and `j`) through which the pointer crosses. Every crossing decision
+    /// goes through here.
+    fn crossing(&self, i: usize, j: usize, lo: f64, hi: f64) -> (f64, f64) {
+        let (Some(a), Some(b)) = (self.key_of(i), self.key_of(j)) else { return (lo, hi) };
+        match self.ranges.iter().find(|r| r.is_pair(a, b)) {
+            Some(r) => (if r.lo > 0.0 { lo + (hi - lo) * r.lo } else { lo }, if r.hi < 1.0 { lo + (hi - lo) * r.hi } else { hi }),
+            None => (lo, hi),
+        }
     }
 
     /// True when the edge between screens `i` and `j` was switched off.
@@ -162,6 +273,14 @@ impl Layout {
                 continue;
             }
             let (lo, hi) = b.span(entry);
+            let (alo, ahi) = a.span(edge);
+            let (slo, shi) = (lo.max(alo), hi.min(ahi));
+            let (clo, chi) = self.crossing(from, i, slo, shi);
+            // A shortened end is exact (only float noise allowed), so this
+            // agrees with `exits`; the slack below is for the screens' ends.
+            if (clo > slo && t < clo - 1e-6) || (chi < shi && t > chi + 1e-6) {
+                continue;
+            }
             // distance outside the span (0 = inside); allows a hair of slack
             let miss = if t < lo { lo - t } else if t > hi { t - hi } else { 0.0 };
             if miss <= 0.5 && best.is_none_or(|(_, m)| miss < m) {
@@ -174,18 +293,26 @@ impl Layout {
     /// Where the pointer may leave screen `from`: per edge, the ranges
     /// (fractions 0..=1 of that edge) shared with a screen that `ok` allows.
     pub fn exits(&self, from: usize, ok: impl Fn(usize) -> bool) -> Vec<(Edge, f64, f64)> {
+        let Some(a) = self.screens.get(from).map(|s| s.rect) else { return Vec::new() };
         self.shared(from, |i| ok(i) && !self.is_cut(from, i))
+            .into_iter()
+            .map(|s| {
+                let (alo, ahi) = a.span(s.edge);
+                let (lo, hi) = self.crossing(from, s.with, s.lo, s.hi);
+                (s.edge, (lo - alo) / (ahi - alo), (hi - alo) / (ahi - alo))
+            })
+            .collect()
     }
 
-    /// Like `exits`, without looking at cut edges.
-    fn shared(&self, from: usize, ok: impl Fn(usize) -> bool) -> Vec<(Edge, f64, f64)> {
+    /// The stretches of `from`'s edges shared with the screens `ok` allows,
+    /// without looking at cut or shortened crossings.
+    fn shared(&self, from: usize, ok: impl Fn(usize) -> bool) -> Vec<Shared> {
         let mut v = Vec::new();
         let Some(a) = self.screens.get(from).map(|s| s.rect) else { return v };
         for e in EDGES {
             let line = a.edge_line(e);
             let (alo, ahi) = a.span(e);
-            let len = ahi - alo;
-            if len <= 0.0 {
+            if ahi <= alo {
                 continue;
             }
             for (i, s) in self.screens.iter().enumerate() {
@@ -199,7 +326,7 @@ impl Layout {
                 let (blo, bhi) = b.span(e.opposite());
                 let (lo, hi) = (alo.max(blo), ahi.min(bhi));
                 if hi - lo >= TOUCH {
-                    v.push((e, (lo - alo) / len, (hi - alo) / len));
+                    v.push(Shared { with: i, edge: e, lo, hi });
                 }
             }
         }
@@ -265,6 +392,90 @@ mod tests {
         assert_eq!(l.neighbor(PC, Edge::Right, 0.0).map(|n| n.0), Some(1));
         assert_eq!(l.neighbor(PC, Edge::Right, 1000.0).map(|n| n.0), Some(2));
         assert!(l.unreachable().is_empty());
+    }
+
+    fn range(a: &str, b: &str, lo: f64, hi: f64) -> SeamRange {
+        SeamRange { a: a.into(), b: b.into(), lo, hi }
+    }
+
+    /// From `i` through `e` to `j` the pointer passes only at `lo..=hi`
+    /// (layout units), and `neighbor` and `exits` say the same.
+    fn crosses_only(l: &Layout, i: usize, e: Edge, j: usize, lo: f64, hi: f64) {
+        let ex: Vec<_> = l.exits(i, |k| k == j).into_iter().filter(|x| x.0 == e).collect();
+        assert_eq!(ex.len(), 1);
+        let (alo, ahi) = l.screens[i].rect.span(e);
+        for (t, inside) in [(lo - 1.0, false), (lo - 0.01, false), (lo, true), ((lo + hi) / 2.0, true), (hi, true), (hi + 0.01, false), (hi + 1.0, false)] {
+            let n = l.neighbor(i, e, t);
+            assert_eq!(n.map(|n| n.0), inside.then_some(j), "neighbor from {i} at {t}");
+            if let Some((_, entry, f)) = n {
+                assert_eq!(f, l.screens[j].rect.frac(entry, t), "same physical point");
+            }
+            let f = (t - alo) / (ahi - alo);
+            assert_eq!(f >= ex[0].1 - 1e-9 && f <= ex[0].2 + 1e-9, inside, "exits from {i} at {t}");
+        }
+    }
+
+    #[test]
+    fn shortened_crossing_between_pc_and_mac() {
+        // Every side, with the Mac offset so only part of each edge is shared.
+        for (e, x, y, seg) in [
+            (Edge::Right, 1920.0, 300.0, (300.0, 1080.0)),
+            (Edge::Left, -1440.0, -200.0, (0.0, 700.0)),
+            (Edge::Top, 960.0, -900.0, (960.0, 1920.0)),
+            (Edge::Bottom, -240.0, 1080.0, (0.0, 1200.0)),
+        ] {
+            let mut l = Layout::pc_only(1920.0, 1080.0);
+            l.screens.push(mac("a", x, y, 1440.0, 900.0));
+            l.set_ranges(&[range("a", PC_ID, 0.25, 0.5)]);
+            let len = seg.1 - seg.0;
+            let (lo, hi) = (seg.0 + len * 0.25, seg.0 + len * 0.5);
+            crosses_only(&l, PC, e, 1, lo, hi);
+            crosses_only(&l, 1, e.opposite(), PC, lo, hi);
+            assert!(l.unreachable().is_empty());
+        }
+    }
+
+    #[test]
+    fn shortened_crossing_between_macs_with_a_cut() {
+        // B is right of A, 450 lower: they share y 450..900.
+        let mut l = Layout::pc_only(1920.0, 1080.0);
+        l.screens.push(mac("a", 1920.0, 0.0, 1440.0, 900.0));
+        l.screens.push(mac("b", 3360.0, 450.0, 1440.0, 900.0));
+        l.set_ranges(&[range("b", "a", 1.0 / 3.0, 2.0 / 3.0)]);
+        crosses_only(&l, 1, Edge::Right, 2, 600.0, 750.0);
+        crosses_only(&l, 2, Edge::Left, 1, 600.0, 750.0);
+        // the other crossing keeps its full length
+        assert_eq!(l.exits(PC, |_| true), vec![(Edge::Right, 0.0, 900.0 / 1080.0)]);
+        // switched off wins; the range is back once it is on again
+        l.cut.push(("a".into(), "b".into()));
+        assert!(l.neighbor(1, Edge::Right, 700.0).is_none());
+        assert!(l.exits(2, |k| k == 1).is_empty());
+        assert_eq!(l.unreachable(), vec![2]);
+        l.cut.clear();
+        crosses_only(&l, 1, Edge::Right, 2, 600.0, 750.0);
+    }
+
+    #[test]
+    fn a_wall_does_not_block_the_screen_next_to_it() {
+        // A over B, both right of the PC; the PC-A crossing is its top half.
+        let mut l = Layout::pc_only(1920.0, 1080.0);
+        l.screens.push(mac("a", 1920.0, 0.0, 1440.0, 500.0));
+        l.screens.push(mac("b", 1920.0, 500.0, 1440.0, 500.0));
+        l.set_ranges(&[range(PC_ID, "a", 0.0, 0.5)]);
+        for (t, to) in [(0.0, Some(1)), (250.0, Some(1)), (260.0, None), (498.0, None), (500.0, Some(2)), (1000.0, Some(2))] {
+            assert_eq!(l.neighbor(PC, Edge::Right, t).map(|n| n.0), to, "at {t}");
+        }
+    }
+
+    #[test]
+    fn a_crossing_has_a_minimum_length() {
+        assert_eq!(fit_range(1000.0, 0.5, 0.501), Some((0.5, 0.6)));
+        assert_eq!(fit_range(1000.0, 0.99, 1.0), Some((0.9, 1.0)));
+        assert_eq!(fit_range(1000.0, 0.8, 0.2), Some((0.8, 0.9)));
+        assert_eq!(fit_range(96.0, 0.0, 0.1), Some((0.0, 0.5)), "at least 48 units");
+        assert_eq!(fit_range(40.0, 0.4, 0.5), None, "too little shared to shorten");
+        assert_eq!(fit_range(1000.0, -3.0, 0.4), Some((0.0, 0.4)));
+        assert_eq!(fit_range(1000.0, 0.0005, 0.9999), None, "whole");
     }
 
     #[test]
