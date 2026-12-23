@@ -32,6 +32,9 @@ pub struct Observed {
     pub device_online: bool,
     /// Waiting for a new device: it may be connecting right now.
     pub pairing: bool,
+    /// How long ago the advertisement, quiet on purpose, was asked to go back
+    /// to normal, if it is not known to be yet.
+    pub restoring_for: Option<Duration>,
 }
 
 /// "No adapter" answers needed while a device is connected; one is enough
@@ -52,6 +55,10 @@ pub fn service_lost(o: &Observed) -> Option<&'static str> {
         return Some("Windows uses another Bluetooth adapter now");
     }
     let hold = if o.pairing { DOUBT_HOLD_PAIRING } else { DOUBT_HOLD };
+    // Also while a device is connected: another one cannot come back.
+    if o.restoring_for.is_some_and(|t| t >= hold) {
+        return Some("advertising did not go back to normal");
+    }
     if !o.device_online && o.doubtful_for.is_some_and(|t| t >= hold) {
         return Some("it is not advertised any more");
     }
@@ -134,6 +141,14 @@ mod tests {
     fn pairing_gets_more_time() {
         assert_eq!(service_lost(&Observed { doubtful_for: Some(DOUBT_HOLD), pairing: true, ..Default::default() }), None);
         assert!(service_lost(&Observed { doubtful_for: Some(DOUBT_HOLD_PAIRING), pairing: true, ..Default::default() }).is_some());
+    }
+
+    #[test]
+    fn advertising_that_does_not_go_back_to_normal_loses_the_service() {
+        let o = Observed { restoring_for: Some(DOUBT_HOLD), device_online: true, ..Default::default() };
+        assert!(service_lost(&o).is_some());
+        assert_eq!(service_lost(&Observed { restoring_for: Some(DOUBT_HOLD - Duration::from_millis(1)), ..o }), None);
+        assert_eq!(service_lost(&Observed { pairing: true, ..o }), None);
     }
 
     fn secs(b: &mut Backoff, n: usize) -> Vec<u64> {

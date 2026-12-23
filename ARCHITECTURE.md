@@ -46,6 +46,8 @@ Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidSt
 
 - Device disconnects, session locks or PC sleeps: input returns to the PC and held keys are released.
 - Adapter unplugged or missing at start: the service is published again when an adapter is there, with retries after 1 to 10 s. The app never resets the adapter: that made things worse.
+- Adapter hangs: often the only sign is an entry in the Windows System event log, so `adapter_watch` subscribes to it and the app asks the user to replug the adapter.
+- While every paired device is connected and pairing is off, the advertisement is neither connectable nor discoverable (`advertise`); `advertise_when_connected: true` in the settings file keeps it on.
 - Windows removes a hook: input returns to the PC and the hooks are installed again.
 - The window's browser process exits: the window is made again, or only closed if that happens twice within 30 s.
 - After a crash, the next start restores the system cursors.

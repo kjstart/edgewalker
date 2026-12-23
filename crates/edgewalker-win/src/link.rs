@@ -20,6 +20,10 @@ pub enum LinkEvent {
     HidPaired(String),
     /// Paired devices: which are connected, which one gets the input.
     Hosts(Vec<HostState>),
+    /// Windows logged that the adapter did not answer a command.
+    AdapterTimeout,
+    /// The adapter is there again after it was gone.
+    AdapterBack,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -25,6 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::adapter_watch::{blog, Report, Timeouts, Watch};
 use crate::i18n::{self, Text};
 use crate::link::{LinkEvent, LinkInfo};
 
@@ -74,6 +75,7 @@ struct WinApp {
     link_info: Option<LinkInfo>,
     /// Paired devices as the HID thread last reported them.
     hosts: Vec<crate::link::HostState>,
+    adapter_timeouts: Timeouts,
     last_status: String,
     t0: Instant,
     cursor_hidden: bool,
@@ -651,6 +653,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "target": if a.router.target() == Target::Remote { "remote" } else { "local" },
             "enabled": a.router.enabled(),
             "connected": a.link_info.is_some(),
+            "adapterSilent": a.adapter_timeouts.recent(Instant::now()),
             "macName": a.link_info.as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()),
             "paired": !s.hosts().is_empty(),
             "pc": {
@@ -1115,6 +1118,14 @@ fn on_command(id: usize) {
 
 // ---------------------------------------------------------------- link events
 
+/// Queue an event for the main thread; callable from any thread.
+fn post_link_event(ev: LinkEvent) {
+    LINK_EVENTS.lock().unwrap().push_back(ev);
+    unsafe {
+        let _ = PostMessageW(Some(hwnd()), WM_APP_LINK, WPARAM(0), LPARAM(0));
+    }
+}
+
 fn on_link_event(ev: LinkEvent) {
     match ev {
         LinkEvent::Up { info } => {
@@ -1178,6 +1189,18 @@ fn on_link_event(ev: LinkEvent) {
                 log(format!("link down: {e}"));
             }
             route(Input::LinkDown, false);
+        }
+        LinkEvent::AdapterTimeout => {
+            let r = with_app(|a| a.adapter_timeouts.add(Instant::now())).unwrap_or(Report::Log);
+            if r != Report::Same {
+                blog("Windows reports the Bluetooth adapter did not answer a command");
+            }
+            if r == Report::LogAndNotify {
+                notify(i18n::text().adapter_title, i18n::text().adapter_body);
+            }
+        }
+        LinkEvent::AdapterBack => {
+            with_app(|a| a.adapter_timeouts.clear());
         }
     }
     update_tray();
@@ -1391,12 +1414,6 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
         settings.remote_edge, settings.switch_hotkey, settings.panic_hotkey, settings.modifier_preset
     ));
 
-    let post = |ev| {
-        LINK_EVENTS.lock().unwrap().push_back(ev);
-        unsafe {
-            let _ = PostMessageW(Some(HWND(HWND_MAIN.load(Ordering::Relaxed) as *mut _)), WM_APP_LINK, WPARAM(0), LPARAM(0));
-        }
-    };
     // A --pointer-mode override is remembered: a Mac caches the report
     // map, so the next start must publish the same layout.
     if let Some(m) = pointer_mode_override {
@@ -1406,7 +1423,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
         }
     }
     let (link, driver) = match selftest {
-        Some((counter, driver)) => (crate::link::spawn_simulated(post, counter), Some(driver)),
+        Some((counter, driver)) => (crate::link::spawn_simulated(post_link_event, counter), Some(driver)),
         None => {
             // First run (no device yet) or --pair: open the pairing window and
             // show the guide once the tray exists.
@@ -1426,8 +1443,9 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
                         hosts: settings.hosts(),
                         pairing: pair,
                         require_encryption: true,
+                        advertise_when_connected: settings.advertise_when_connected,
                     },
-                    post,
+                    post_link_event,
                 ),
                 None,
             )
@@ -1448,6 +1466,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             remote_accepting: false,
             link_info: None,
             hosts: Vec::new(),
+            adapter_timeouts: Timeouts::default(),
             last_status: String::new(),
             t0: Instant::now(),
             cursor_hidden: false,
@@ -1482,6 +1501,14 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             let _ = PostMessageW(Some(hwnd()), WM_APP_GUIDE, WPARAM(0), LPARAM(0));
         }
     }
+    // Not in the self-test, which uses no Bluetooth.
+    let watch = if driver.is_none() {
+        Watch::start(|| post_link_event(LinkEvent::AdapterTimeout))
+            .map_err(|e| blog(&format!("cannot watch the Windows event log for adapter time-outs: {e}")))
+            .ok()
+    } else {
+        None
+    };
     if let Some(d) = driver {
         std::thread::spawn(d);
     }
@@ -1495,6 +1522,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
     }
 
     // Shutdown: leave the device clean, restore everything locally.
+    drop(watch);
     route(Input::ForceLocal, false);
     std::thread::sleep(Duration::from_millis(100));
     link.stop.store(true, Ordering::Relaxed);

@@ -6,7 +6,7 @@ The log is `%APPDATA%\Edgewalker\edgewalker.log` (About page › *Log file*). Ad
 
 | What you see | Likely cause | What to do |
 | --- | --- | --- |
-| The device shows "connected" but takes no input; Bluetooth devices on the PC lag or stop | The Bluetooth adapter hangs | Unplug the adapter and plug it in again. If it comes back often, connect only one device or use another adapter. |
+| The device shows "connected" but takes no input; Bluetooth devices on the PC lag or stop | The Bluetooth adapter hangs | Unplug the adapter and plug it in again. If it comes back often, connect only one device or use another adapter. Edgewalker shows a notification when Windows reports that the adapter does not answer; the Windows System event log (source `BTHUSB`, event 3) records each occurrence. |
 | The device does not come back after the adapter was replugged | The service is published again a few seconds after the adapter returns; the device may not notice | Turn the device's Bluetooth off and on. If that fails, restart Edgewalker. |
 | Reconnecting takes 2–4 s, sometimes longer | Windows advertises more slowly than a real mouse | Wait. |
 | The device lists several entries for this PC | Windows also advertises its own entries | Use the one with the Bluetooth icon and a **Connect** button. |

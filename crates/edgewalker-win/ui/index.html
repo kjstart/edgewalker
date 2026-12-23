@@ -441,6 +441,7 @@ const TEXT = {
     autostart: "Start with Windows", autostartHint: "Runs in the notification area when you sign in.",
     switchNow: "Switch now", switchBtn: "Switch", switchHint: "Or press {keys}",
     linkPairing: "Pairing…", linkConnected: "Device connected", linkWaiting: "Waiting for a device",
+    adapterSilent: "Bluetooth adapter not responding — replug it",
     paused: "Sharing is paused", controlling: "Controlling {name}", controllingPc: "Controlling this PC", theDevice: "the device",
     // Home: the arrangement
     stageEmpty: "Pair a device to place it here", stageDrag: "Drag a device to move it",
@@ -501,6 +502,7 @@ const TEXT = {
     autostart: "开机时启动", autostartHint: "登录 Windows 后在通知区域运行。",
     switchNow: "立即切换", switchBtn: "切换", switchHint: "或按 {keys}",
     linkPairing: "正在配对…", linkConnected: "设备已连接", linkWaiting: "正在等待设备",
+    adapterSilent: "蓝牙适配器没有响应，请拔下重插",
     paused: "共享已暂停", controlling: "正在控制 {name}", controllingPc: "正在控制这台电脑", theDevice: "设备",
     // Home: the arrangement
     stageEmpty: "配对设备后可在这里排列", stageDrag: "拖动设备可调整位置",
@@ -908,7 +910,8 @@ function render(s) {
   S = s;
   if ($("language").value !== s.language) $("language").value = s.language;
   document.querySelectorAll(".pcName").forEach(e => e.textContent = s.computerName);
-  const link = s.pairing ? ["warn", t("linkPairing")] : !s.paired ? ["warn", t("pairedNone")]
+  const link = s.adapterSilent ? ["warn", t("adapterSilent")]
+    : s.pairing ? ["warn", t("linkPairing")] : !s.paired ? ["warn", t("pairedNone")]
     : s.connected ? ["ok", t("linkConnected")] : ["", t("linkWaiting")];
   $("linkDot").className = "dot " + link[0]; $("linkText").textContent = link[1];
   $("targetText").textContent = !s.enabled ? t("paused")

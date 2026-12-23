@@ -4,6 +4,9 @@
 //! Bluetooth LE keyboard + mouse (HID over GATT) and shares its input.
 
 #[cfg(windows)]
+mod adapter_watch;
+mod advertise;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod config;

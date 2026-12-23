@@ -26,6 +26,7 @@ use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows_future::{AsyncStatus, IAsyncOperation};
 
+use crate::advertise::{dropped, needed, AfterQuiet, Situation, WATCH};
 use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo, HostState};
 use crate::recovery::{service_lost, Adapter, Backoff, Observed};
 
@@ -99,6 +100,8 @@ pub struct HogpParams {
     /// Accept the next new host that subscribes.
     pub pairing: bool,
     pub require_encryption: bool,
+    /// false: advertise neither connectable nor discoverable while every paired device is connected.
+    pub advertise_when_connected: bool,
 }
 
 type Ev = Arc<dyn Fn(LinkEvent) + Send + Sync>;
@@ -247,6 +250,9 @@ impl Drop for Provider {
 
 struct Published {
     hid: Provider,
+    /// What `hid` is advertised with: normally, and while quiet.
+    params: GattServiceProviderAdvertisingParameters,
+    quiet_params: GattServiceProviderAdvertisingParameters,
     _battery: Option<Provider>,
     chars: Chars,
     last: [Arc<Mutex<Vec<u8>>>; 3],
@@ -363,6 +369,9 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     // windows-ble-hid notes the same). Other hosts may see the
     // PC, but only the paired `hid_host` ever receives reports.
     ap.SetIsDiscoverable(true).map_err(e("adv"))?;
+    let quiet_params = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
+    quiet_params.SetIsConnectable(false).map_err(e("adv"))?;
+    quiet_params.SetIsDiscoverable(false).map_err(e("adv"))?;
     provider
         .AdvertisementStatusChanged(&TypedEventHandler::new(|_p: Ref<GattServiceProvider>, a: Ref<GattServiceProviderAdvertisementStatusChangedEventArgs>| {
             if let Some(a) = a.as_ref() {
@@ -390,6 +399,8 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     ));
     Ok(Published {
         hid: provider,
+        params: ap,
+        quiet_params,
         _battery: battery.ok(),
         chars: Chars { keyboard, mouse_abs, mouse_rel },
         last: [lk, la, lr],
@@ -766,6 +777,7 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
         hosts: Vec::new(),
         pairing: false,
         require_encryption: true,
+        advertise_when_connected: true,
     };
     let dirty = Arc::new(AtomicBool::new(false));
     let log = |s: String| hlog(&s);
@@ -849,6 +861,233 @@ pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) 
     LinkHandle { out: out_tx, stop }
 }
 
+/// Makes the advertisement of the published service quiet (neither connectable
+/// nor discoverable) and normal again (`advertise` decides). Stopping it is no
+/// option: that withdraws the service. The calls run on their own thread: with
+/// a hung adapter they may not return.
+struct Advertiser<'a> {
+    pubd: &'a Published,
+    /// Going quiet did harm; kept for the whole run.
+    gave_up: &'a mut bool,
+    /// The running call: true = back to normal.
+    call: Option<(bool, std::sync::mpsc::Receiver<windows::core::Result<()>>)>,
+    all_online_since: Option<Instant>,
+    /// Quiet on purpose; until it is known to be normal again.
+    quiet: Option<Quiet>,
+    /// Asked to go back to normal, not confirmed yet.
+    restore: Option<Restore>,
+}
+
+struct Quiet {
+    since: Instant,
+    /// Report counters at that moment.
+    ok: u64,
+    errors: u64,
+    failing_since: Option<Instant>,
+    looked: Instant,
+    /// When the call returned without error, and whether the status was
+    /// logged `SETTLED` later.
+    done: Option<Instant>,
+    status_logged: bool,
+    kept_logged: bool,
+    report_logged: bool,
+    /// The call failed: the normal parameters still apply.
+    refused: bool,
+}
+
+struct Restore {
+    since: Instant,
+    why: &'static str,
+    called: bool,
+    failed: bool,
+    done: Option<Instant>,
+    status_logged: bool,
+}
+
+/// What `serve` knows at a pass.
+struct Seen {
+    when_connected: bool,
+    paired: usize,
+    online: usize,
+    linked: bool,
+    notify_ok: u64,
+    notify_errors: u64,
+    outstanding: Option<Duration>,
+}
+
+impl<'a> Advertiser<'a> {
+    /// The status can lag behind a change; believe it only this long after.
+    const SETTLED: Duration = Duration::from_secs(1);
+
+    fn new(pubd: &'a Published, gave_up: &'a mut bool) -> Self {
+        Advertiser { pubd, gave_up, call: None, all_online_since: None, quiet: None, restore: None }
+    }
+
+    /// Quiet on purpose and not asked to go back to normal.
+    fn is_quiet(&self) -> bool {
+        self.quiet.is_some() && self.restore.is_none()
+    }
+
+    fn status(&self) -> String {
+        self.pubd.hid.0.AdvertisementStatus().map_or_else(|x| format!("unknown ({x})"), |s| format!("{s:?}"))
+    }
+
+    fn begin(&mut self, normal: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p, ap) = (self.pubd.hid.0.clone(), if normal { &self.pubd.params } else { &self.pubd.quiet_params }.clone());
+        std::thread::spawn(move || {
+            let r = p.UpdateAdvertisingParameters(&ap);
+            // Nobody waits any more: the service was given up meanwhile.
+            if tx.send(r).is_err() {
+                let _ = p.StopAdvertising();
+            }
+        });
+        self.call = Some((normal, rx));
+    }
+
+    /// The service was lost before the advertisement was normal again. With
+    /// the adapter still there, going quiet is to blame: never again.
+    fn lost(&mut self, adapter_gone: bool, log: &dyn Fn(String)) {
+        if self.restore.is_some() && !adapter_gone {
+            *self.gave_up = true;
+            log(format!("advertising did not go back to normal; status {}; it stays normal for the rest of this run", self.status()));
+        }
+    }
+
+    /// One pass; never waits. `dirty` asks `serve` to look at the
+    /// subscriptions again.
+    fn tick(&mut self, s: &Seen, dirty: &AtomicBool, log: &dyn Fn(String)) {
+        let now = Instant::now();
+        if s.when_connected {
+            return;
+        }
+        let pairing = PAIRING.load(Ordering::SeqCst);
+        if s.paired > 0 && s.online >= s.paired && !pairing {
+            self.all_online_since.get_or_insert(now);
+        } else {
+            self.all_online_since = None;
+        }
+        if let Some((normal, r)) = self.call.as_ref().and_then(|(normal, rx)| rx.try_recv().ok().map(|r| (*normal, r))) {
+            self.call = None;
+            let status = self.status();
+            match (r, &mut self.quiet, &mut self.restore) {
+                (Ok(()), _, Some(r)) if normal => {
+                    r.done = Some(now);
+                    log(format!("advertising normal again: {}; status {status}", r.why));
+                }
+                (Err(x), _, Some(r)) if normal => {
+                    r.failed = true;
+                    log(format!("advertising could not be made normal again: {x}; status {status}"));
+                }
+                (Ok(()), Some(q), _) => {
+                    q.done = Some(now);
+                    log(format!("advertising quiet: all {} paired device(s) connected; status {status}", s.paired));
+                }
+                (Err(x), Some(q), _) => {
+                    q.refused = true;
+                    *self.gave_up = true;
+                    log(format!("advertising could not be made quiet: {x}; status {status}; not tried again in this run"));
+                }
+                _ => {}
+            }
+        }
+        // Also while the call runs: the device may go before it returns.
+        if self.is_quiet() {
+            self.watch(s, dirty, log);
+        }
+        let why = needed(&Situation {
+            when_connected: s.when_connected,
+            pairing,
+            paired: s.paired,
+            online: s.online,
+            all_online_for: self.all_online_since.map_or(Duration::ZERO, |t| t.elapsed()),
+            gave_up: *self.gave_up,
+        });
+        let Some(refused) = self.quiet.as_ref().map(|q| q.refused) else {
+            if why.is_none() && self.call.is_none() && advertised(&self.pubd.hid.0) {
+                self.quiet = Some(Quiet {
+                    since: now,
+                    ok: s.notify_ok,
+                    errors: s.notify_errors,
+                    failing_since: None,
+                    looked: now,
+                    done: None,
+                    status_logged: false,
+                    kept_logged: false,
+                    report_logged: false,
+                    refused: false,
+                });
+                self.begin(false);
+            }
+            return;
+        };
+        if let (Some(why), None) = (why, &self.restore) {
+            self.restore = Some(Restore { since: now, why, called: false, failed: false, done: None, status_logged: false });
+        }
+        if self.call.is_some() {
+            return;
+        }
+        let up = advertised(&self.pubd.hid.0);
+        let status = self.status();
+        let Some(r) = &mut self.restore else { return };
+        if !r.called {
+            r.called = true;
+            self.begin(true);
+        } else if r.failed {
+            // Neither change was accepted: it is as it was published.
+            if refused && up {
+                self.quiet = None;
+                self.restore = None;
+            }
+        } else if r.done.is_some_and(|t| t.elapsed() >= Self::SETTLED) {
+            if up || !r.status_logged {
+                r.status_logged = true;
+                log(format!("{:.1} s after going back to normal: status {status}", r.done.map_or(0.0, |t| t.elapsed().as_secs_f64())));
+            }
+            // Otherwise `service_lost` ends the wait.
+            if up {
+                self.quiet = None;
+                self.restore = None;
+            }
+        }
+    }
+
+    /// Does the service survive a quiet advertisement?
+    fn watch(&mut self, s: &Seen, dirty: &AtomicBool, log: &dyn Fn(String)) {
+        let status = self.status();
+        let Some(q) = &mut self.quiet else { return };
+        let since = q.since.elapsed();
+        if s.notify_errors > q.errors {
+            q.failing_since.get_or_insert_with(Instant::now);
+        }
+        let completed = s.notify_ok - q.ok;
+        let a = AfterQuiet { since, paired: s.paired, online: s.online, linked: s.linked, completed, failing_for: q.failing_since.map(|t| t.elapsed()), outstanding: s.outstanding };
+        if let Some(why) = dropped(&a) {
+            *self.gave_up = true;
+            log(format!("making the advertisement non-connectable drops the service on this system ({why} {:.1} s after the change); advertising stays normal for the rest of this run", since.as_secs_f64()));
+            return;
+        }
+        // Windows may not report a subscription that went away.
+        if since < WATCH && q.looked.elapsed() >= Duration::from_secs(1) {
+            q.looked = Instant::now();
+            dirty.store(true, Ordering::SeqCst);
+        }
+        let Some(done) = q.done else { return };
+        if done.elapsed() >= Self::SETTLED && !q.status_logged {
+            q.status_logged = true;
+            log(format!("{:.1} s after going quiet: status {status}", done.elapsed().as_secs_f64()));
+        }
+        if completed > 0 && !q.report_logged {
+            q.report_logged = true;
+            log(format!("advertising quiet: first report completed {:.1} s after the change", since.as_secs_f64()));
+        }
+        if since >= WATCH && s.online >= s.paired && !q.kept_logged {
+            q.kept_logged = true;
+            log(format!("advertising quiet for {} s: {}/{} paired device(s) still subscribed; status {status}", WATCH.as_secs(), s.online, s.paired));
+        }
+    }
+}
+
 /// Is the published service still there? Asked on every pass of the link
 /// loop; never waits. Nothing here changes the adapter or the radio.
 struct Health<'a> {
@@ -865,6 +1104,8 @@ struct Health<'a> {
     /// When the service was first seen advertised.
     live_since: Option<Instant>,
     seen: Observed,
+    /// The adapter was missing or exchanged at least once: it was replugged.
+    adapter_gone: bool,
 }
 
 impl<'a> Health<'a> {
@@ -877,11 +1118,11 @@ impl<'a> Health<'a> {
     fn new(pubd: &'a Published) -> Self {
         let now = Instant::now();
         let live_since = advertised(&pubd.hid.0).then_some(now);
-        Health { pubd, probe: None, probed: now, looked: now, unanswered: false, hurry: false, doubtful_since: None, live_since, seen: Observed::default() }
+        Health { pubd, probe: None, probed: now, looked: now, unanswered: false, hurry: false, doubtful_since: None, live_since, seen: Observed::default(), adapter_gone: false }
     }
 
     /// `hurry`: a link changed, so look at the adapter soon.
-    fn check(&mut self, device_online: bool, hurry: bool) -> Option<&'static str> {
+    fn check(&mut self, device_online: bool, hurry: bool, adv: &Advertiser) -> Option<&'static str> {
         self.hurry |= hurry;
         let answer = match &self.probe {
             None => None,
@@ -898,10 +1139,18 @@ impl<'a> Health<'a> {
             self.unanswered = a == Adapter::Unknown;
             self.seen.missing = if a == Adapter::Missing { self.seen.missing + 1 } else { 0 };
             self.seen.other_adapter = matches!((&a, &self.pubd.adapter), (Adapter::Present(now), Some(then)) if now != then);
+            self.adapter_gone |= self.seen.missing > 0 || self.seen.other_adapter;
         }
         if self.looked.elapsed() >= Self::LOOK_EVERY {
             self.looked = Instant::now();
-            let live = advertised(&self.pubd.hid.0);
+            // Quiet on purpose is no sign of trouble; then only the adapter
+            // tells whether the service is there.
+            let quiet = adv.is_quiet();
+            let live = if quiet {
+                self.pubd.hid.0.AdvertisementStatus().ok() != Some(GattServiceProviderAdvertisementStatus::Aborted)
+            } else {
+                advertised(&self.pubd.hid.0) && !adv.restore.as_ref().is_some_and(|r| r.failed)
+            };
             if live {
                 self.live_since.get_or_insert(self.looked);
             }
@@ -912,7 +1161,7 @@ impl<'a> Health<'a> {
             }
             let every = if self.hurry || self.seen.missing > 0 || self.doubtful_since.is_some() {
                 Self::LOOK_EVERY
-            } else if device_online {
+            } else if device_online && !quiet {
                 Self::PROBE_SERVING
             } else {
                 Self::PROBE_IDLE
@@ -931,6 +1180,7 @@ impl<'a> Health<'a> {
         self.seen.doubtful_for = self.doubtful_since.map(|t| t.elapsed());
         self.seen.device_online = device_online;
         self.seen.pairing = PAIRING.load(Ordering::SeqCst);
+        self.seen.restoring_for = adv.restore.as_ref().map(|r| r.since.elapsed());
         service_lost(&self.seen)
     }
 
@@ -944,8 +1194,8 @@ enum End {
     /// The app is closing.
     Stopped,
     /// The service is gone; `live_for`: since it was first seen advertised,
-    /// None = never.
-    Lost { why: &'static str, live_for: Option<Duration> },
+    /// None = never; `adapter_gone`: it went with its adapter.
+    Lost { why: &'static str, live_for: Option<Duration>, adapter_gone: bool },
 }
 
 /// Drop a dead service on its own thread: with a hung adapter the calls may
@@ -983,10 +1233,16 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         let _ = windows::Win32::Media::timeBeginPeriod(1);
     }
     let mut backoff = Backoff::default();
+    let mut adv_gave_up = false;
+    if !p.advertise_when_connected {
+        log("advertising goes quiet while every paired device is connected".into());
+    }
     // Since when there has been no working service, and what was last said
     // about it.
     let mut down_since: Option<Instant> = None;
     let mut said = String::new();
+    // The adapter was gone and has not been seen since.
+    let mut adapter_gone = false;
     let mut say = |s: String| {
         if s != said {
             log(s.clone());
@@ -999,6 +1255,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
         let r = publish(&p, dirty.clone(), &|s| lines.borrow_mut().push(s));
         let delay = match r {
             Ok(pubd) => {
+                if std::mem::take(&mut adapter_gone) {
+                    ev(LinkEvent::AdapterBack);
+                }
                 if advertised(&pubd.hid.0) {
                     lines.take().into_iter().for_each(log);
                     if let Some(t) = down_since.take() {
@@ -1008,10 +1267,11 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     down_since.get_or_insert_with(Instant::now);
                     say(format!("HID service published but not advertised yet: {:?}", pubd.hid.0.AdvertisementStatus().ok()));
                 }
-                let end = serve(&mut p, &out_rx, stop, &ev, log, &pubd, dirty);
+                let end = serve(&mut p, &out_rx, stop, &ev, log, &pubd, dirty, &mut adv_gave_up);
                 match end {
                     End::Stopped => return,
-                    End::Lost { why, live_for } => {
+                    End::Lost { why, live_for, adapter_gone: gone } => {
+                        adapter_gone = gone;
                         release(pubd);
                         if live_for.is_some() {
                             down_since = Some(Instant::now());
@@ -1025,6 +1285,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 down_since.get_or_insert_with(Instant::now);
                 match x {
                     PublishError::NoAdapter => {
+                        adapter_gone = true;
                         say("no Bluetooth adapter; waiting for one".into());
                         backoff.no_adapter()
                     }
@@ -1044,8 +1305,13 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
 /// Serve the paired devices until the app closes or the service is lost. All
 /// connection state lives here, so a new service starts fresh; `p.hosts`
 /// (the paired devices) carries over.
-fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: &Ev, log: &dyn Fn(String), pubd: &Published, dirty: Arc<AtomicBool>) -> End {
+fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: &Ev, log: &dyn Fn(String), pubd: &Published, dirty: Arc<AtomicBool>, adv_gave_up: &mut bool) -> End {
     let mut health = Health::new(pubd);
+    let mut adv = Advertiser::new(pubd, adv_gave_up);
+    // For `adv`: paired devices connected at the last look, not debounced, and
+    // whether one that is not subscribed any more still has its link.
+    let (mut raw_online, mut raw_linked) = (0usize, false);
+    let mut notify_ok = 0u64;
     let mut next_tick = Instant::now();
     let bounds = Bounds { x: 0.0, y: 0.0, w: p.screen_width as f64, h: p.screen_height as f64 };
     let mut model = Receiver::new(ReceiverConfig { scale: p.pointer_scale, ..ReceiverConfig::default() }, bounds);
@@ -1184,7 +1450,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             return End::Stopped;
         }
         // ---- the service itself: gone with its adapter?
-        if let Some(why) = health.check(!last_online.is_empty(), dirty.load(Ordering::SeqCst)) {
+        if let Some(why) = health.check(!last_online.is_empty(), dirty.load(Ordering::SeqCst), &adv) {
+            adv.lost(health.adapter_gone, log);
             // As when every device disconnects: the router takes the input back
             // to this PC. Held keys and buttons are gone with this state.
             if link_up {
@@ -1193,7 +1460,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             if !last_online.is_empty() {
                 ev(LinkEvent::Hosts(p.hosts.iter().map(|h| HostState { id: h.clone(), bt_name: names.get(h).filter(|n| *n != h).cloned().unwrap_or_default(), online: false, active: false }).collect()));
             }
-            return End::Lost { why, live_for: health.live_for() };
+            return End::Lost { why, live_for: health.live_for(), adapter_gone: health.adapter_gone };
         }
         // ---- tray commands
         if FORGET.swap(false, Ordering::SeqCst) {
@@ -1280,6 +1547,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             // it reconnects is handled once (a real disconnect of the pointer
             // device still returns the pointer within about a second).
             let raw: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode) && watch.live(h, &dirty, &pubd.chars)).cloned().collect();
+            raw_online = raw.len();
+            raw_linked = adv.is_quiet() && p.hosts.iter().any(|h| !raw.contains(h) && watch.live(h, &dirty, &pubd.chars));
             let now = Instant::now();
             let mut online: Vec<String> = Vec::new();
             for h in &p.hosts {
@@ -1378,6 +1647,20 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             }
         }
 
+        adv.tick(
+            &Seen {
+                when_connected: p.advertise_when_connected,
+                paired: p.hosts.len(),
+                online: raw_online,
+                linked: raw_linked,
+                notify_ok,
+                notify_errors,
+                outstanding: inflight.front().map(|(_, sent_at, _)| sent_at.elapsed()),
+            },
+            &dirty,
+            log,
+        );
+
         // ---- link parameters of every online device (not only the pointer one)
         if HOLD_PREFERRED_PARAMS {
             for (id, since) in &online_since {
@@ -1470,6 +1753,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     }
                     if op.GetResults().and_then(|r| r.Status()).map(|s| s != GattCommunicationStatus::Success).unwrap_or(true) {
                         notify_errors += 1;
+                    } else {
+                        notify_ok += 1;
                     }
                 }
                 _ => notify_errors += 1,

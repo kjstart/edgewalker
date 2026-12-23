@@ -121,9 +121,11 @@ pub struct Text {
     pub forget: &'static str,
     pub about: &'static str,
     pub quit: &'static str,
-    // notification
+    // notifications (Windows shows at most 63 and 255 characters)
     pub paired_title: &'static str,
     pub paired_body: &'static str,
+    pub adapter_title: &'static str,
+    pub adapter_body: &'static str,
     // message boxes
     pub this_pc: &'static str,
     /// name of a paired device whose real name is not known
@@ -161,6 +163,8 @@ static EN: Text = Text {
     quit: "Quit",
     paired_title: "Device paired",
     paired_body: "Move the pointer past the screen edge to control the device.",
+    adapter_title: "Bluetooth adapter not responding",
+    adapter_body: "If a device stops reacting, or a Bluetooth keyboard on this PC lags, unplug the Bluetooth adapter and plug it in again.",
     this_pc: "this PC",
     device: "Device",
     pair_title: "Edgewalker — pair a device",
@@ -198,6 +202,8 @@ static ZH: Text = Text {
     quit: "退出",
     paired_title: "设备已配对",
     paired_body: "把指针移出屏幕边缘，即可控制设备。",
+    adapter_title: "蓝牙适配器没有响应",
+    adapter_body: "如果设备没有反应，或者这台电脑上的蓝牙键盘出现延迟，请拔下蓝牙适配器，再重新插上。",
     this_pc: "这台电脑",
     device: "设备",
     pair_title: "Edgewalker — 配对设备",
@@ -246,6 +252,17 @@ mod tests {
         }
         // a late first use does not undo a switch
         assert_eq!(c.init(Lang::Zh), Lang::En);
+    }
+
+    #[test]
+    fn notifications_fit() {
+        for l in [Lang::En, Lang::Zh] {
+            let t = l.text();
+            for (title, body) in [(t.paired_title, t.paired_body), (t.adapter_title, t.adapter_body)] {
+                assert!(title.encode_utf16().count() <= 63, "{title}");
+                assert!(body.encode_utf16().count() <= 255, "{body}");
+            }
+        }
     }
 
     #[test]
