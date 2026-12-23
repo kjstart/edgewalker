@@ -11,7 +11,7 @@ The PC is a Bluetooth LE HID-over-GATT peripheral. The device pairs with it like
 - `protocol`: in-process messages between the two.
 - `layout`: screen arrangement. `hid`: report map and reports. `keymap`: key codes. `config`: settings.
 
-`edgewalker-win`: `edgewalker.exe`, plus `edgewalker-probe.exe`, which checks the adapter.
+`edgewalker-win`: `edgewalker.exe`.
 
 - `app`: keyboard and mouse hooks, cursor, tray. `ui`: WebView2 window (`ui/index.html`, compiled in, no network).
 - `hogp`: GATT server and pacing, on its own thread. `recovery`: when to publish the service again.

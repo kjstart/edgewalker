@@ -19,7 +19,7 @@ The name: an edgewalker walks between two worlds.
 
 Download the installer or the portable zip from [Releases](https://github.com/kjstart/edgewalker/releases).
 
-Needs Windows 10 or 11 with a Bluetooth LE adapter that can act as a peripheral (`edgewalker-probe.exe` tells you), and the Microsoft Edge WebView2 Runtime (part of Windows 11).
+Needs Windows 10 or 11 with a Bluetooth LE adapter that can act as a peripheral, and the Microsoft Edge WebView2 Runtime (part of Windows 11).
 
 ## Pair a Mac
 
@@ -111,7 +111,7 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 
 在 [Releases](https://github.com/kjstart/edgewalker/releases) 下载安装包或绿色版压缩包。
 
-需要 Windows 10 或 11、一个能作为外设工作的低功耗蓝牙适配器（可用 `edgewalker-probe.exe` 检查），以及 Microsoft Edge WebView2 运行时（Windows 11 自带）。
+需要 Windows 10 或 11、一个能作为外设工作的低功耗蓝牙适配器，以及 Microsoft Edge WebView2 运行时（Windows 11 自带）。
 
 ## 配对 Mac
 
