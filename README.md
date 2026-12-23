@@ -58,7 +58,7 @@ Holding a key or mouse button while switching releases it on the old device; dra
 
 ## Settings file
 
-`%APPDATA%\Edgewalker\settings.json` holds everything the window sets. `language` (`auto` | `en` | `zh`) is only set there.
+`%APPDATA%\Edgewalker\settings.json` holds everything the window sets.
 
 ## Limits
 
@@ -150,7 +150,7 @@ iPhone 可以用：打字直接可用；打开“辅助触控”（设置 › �
 
 ## 设置文件
 
-窗口里的所有设置都保存在 `%APPDATA%\Edgewalker\settings.json`。`language`（`auto` | `en` | `zh`）只能在这个文件里改。
+窗口里的所有设置都保存在 `%APPDATA%\Edgewalker\settings.json`。
 
 ## 限制
 

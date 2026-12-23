@@ -6,7 +6,7 @@
 //! text missing in one language does not compile. `{name}` parts are filled
 //! in where the text is used.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use edgewalker_core::config::Language;
 
@@ -46,17 +46,59 @@ impl Lang {
     }
 }
 
-/// The language of this run, chosen at the first use. Reads the settings by
-/// itself: the first message may come before anything else loads them.
-pub fn lang() -> Lang {
-    static LANG: OnceLock<Lang> = OnceLock::new();
-    *LANG.get_or_init(|| {
-        let setting = crate::config::load().map(|(s, _)| s.language).unwrap_or_default();
-        Lang::choose(setting, unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
-    })
+/// The language in use. Empty until the first use or the first `set`.
+struct Current(AtomicU8);
+
+impl Current {
+    const fn new() -> Current {
+        Current(AtomicU8::new(0))
+    }
+
+    fn get(&self) -> Option<Lang> {
+        match self.0.load(Ordering::Relaxed) {
+            0 => None,
+            1 => Some(Lang::En),
+            _ => Some(Lang::Zh),
+        }
+    }
+
+    fn code(lang: Lang) -> u8 {
+        match lang {
+            Lang::En => 1,
+            Lang::Zh => 2,
+        }
+    }
+
+    fn set(&self, lang: Lang) {
+        self.0.store(Self::code(lang), Ordering::Relaxed);
+    }
+
+    /// Fill in `lang` unless a language was set meanwhile; returns the one
+    /// in use.
+    fn init(&self, lang: Lang) -> Lang {
+        let _ = self.0.compare_exchange(0, Self::code(lang), Ordering::Relaxed, Ordering::Relaxed);
+        self.get().unwrap_or(lang)
+    }
 }
 
-/// The texts in the language of this run.
+static CURRENT: Current = Current::new();
+
+fn resolve(setting: Language) -> Lang {
+    Lang::choose(setting, unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
+/// The language in use. The first call reads the settings by itself: the
+/// first message may come before anything else loads them.
+pub fn lang() -> Lang {
+    CURRENT.get().unwrap_or_else(|| CURRENT.init(resolve(crate::config::load().map(|(s, _)| s.language).unwrap_or_default())))
+}
+
+/// Use `setting` for every text shown from now on.
+pub fn set(setting: Language) {
+    CURRENT.set(resolve(setting));
+}
+
+/// The texts in the language in use.
 pub fn text() -> &'static Text {
     lang().text()
 }
@@ -191,6 +233,19 @@ mod tests {
             assert_eq!(Lang::choose(Language::Auto, id), Lang::En, "{id:#06x}");
             assert_eq!(Lang::choose(Language::Zh, id), Lang::Zh);
         }
+    }
+
+    #[test]
+    fn current_language_can_be_switched() {
+        let c = Current::new();
+        assert_eq!(c.get(), None);
+        assert_eq!(c.init(Lang::Zh), Lang::Zh);
+        for l in [Lang::En, Lang::Zh, Lang::En] {
+            c.set(l);
+            assert_eq!(c.get(), Some(l));
+        }
+        // a late first use does not undo a switch
+        assert_eq!(c.init(Lang::Zh), Lang::En);
     }
 
     #[test]

@@ -64,6 +64,18 @@
   }
   nav svg { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.6; }
   nav .spacer { flex: 1; }
+  /* language: a select that looks like the buttons around it */
+  .lang { position: relative; }
+  .lang svg { position: absolute; left: 12px; top: 50%; margin-top: -8px; pointer-events: none; }
+  .lang svg.chev { left: auto; right: 12px; width: 10px; height: 10px; margin-top: -5px; }
+  .lang select {
+    appearance: none; display: block; width: 100%; margin: 0; padding: 9px 28px 9px 40px;
+    border: 0; border-radius: 6px; background: transparent; color: var(--text);
+    font: inherit; text-overflow: ellipsis; cursor: default;
+  }
+  .lang select:hover { background: var(--surface-2); }
+  .lang select:focus-visible { border-radius: 6px; }
+  .lang option { background: Canvas; color: CanvasText; }
 
   /* pages */
   /* Scrolls with the wheel, touch and keys when the window cannot grow
@@ -72,7 +84,7 @@
   main::-webkit-scrollbar { display: none; }
   section[hidden] { display: none; }
   h1 { font: 600 28px/1.2 "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif; margin: 0 0 4px; letter-spacing: -0.01em; }
-  .lede { color: var(--text-2); margin: 0 0 20px; max-width: 60ch; }
+  .lede { color: var(--text-2); margin: 0 0 20px; }
   h2 { font: 600 14px "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif; margin: 26px 0 8px; }
 
   .panel { background: var(--surface); border: 1px solid var(--stroke); border-radius: 8px; }
@@ -241,6 +253,11 @@
   <button data-page="keyboard"><svg viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 7h.01M6.5 7h.01M9 7h.01M11.5 7h.01M5 9.5h6"/></svg><span data-i18n="keyboard"></span></button>
   <button data-page="pairing"><svg viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1a2.5 2.5 0 0 1-3.5-3.5l1-1"/></svg><span data-i18n="pairing"></span></button>
   <div class="spacer"></div>
+  <div class="lang">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c-4 4-4 9 0 13M8 1.5c4 4 4 9 0 13"/></svg>
+    <select id="language" data-i18n-aria="language"><option value="auto" data-i18n="langAuto"></option><option value="en">English</option><option value="zh">中文</option></select>
+    <svg class="chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5L5 7l3.5-3.5"/></svg>
+  </div>
   <button data-page="about"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 5h.01"/></svg><span data-i18n="about"></span></button>
 </nav>
 
@@ -407,13 +424,14 @@
 "use strict";
 // ---------------------------------------------------------------- texts
 // Everything the page says, per language. The host sets <html lang> before
-// it loads the page (ui.rs). A key missing in `zh` shows the English text.
+// it loads the page (ui.rs); a later switch comes with the state. A key missing in `zh` shows the English text.
 // Marked elements are filled below: data-i18n = text, data-i18n-html = text
 // with markup, data-i18n-aria = aria-label. {name} is filled in by t().
 const TEXT = {
   en: {
     // navigation
     navPages: "Pages", home: "Home", pointer: "Pointer", keyboard: "Keyboard", pairing: "Pairing", about: "About",
+    language: "Language", langAuto: "Follow Windows",
     // words used on several pages
     thisPc: "This PC", device: "Device", allDevices: "All devices",
     connected: "Connected", notConnected: "Not connected", offline: "offline", cancel: "Cancel",
@@ -473,6 +491,7 @@ const TEXT = {
   zh: {
     // navigation
     navPages: "页面", home: "主页", pointer: "指针", keyboard: "键盘", pairing: "配对", about: "关于",
+    language: "语言", langAuto: "跟随系统",
     // words used on several pages
     thisPc: "这台电脑", device: "设备", allDevices: "所有设备",
     connected: "已连接", notConnected: "未连接", offline: "未连接", cancel: "取消",
@@ -530,11 +549,16 @@ const TEXT = {
     license: "以 MIT 许可证发布。", logFile: "日志文件", open: "打开",
   },
 };
-const LANG = document.documentElement.lang.startsWith("zh") ? "zh" : "en";
+let LANG;
 const t = (key, vars = {}) => (TEXT[LANG][key] ?? TEXT.en[key] ?? key).replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m);
-document.querySelectorAll("[data-i18n]").forEach(e => e.textContent = t(e.dataset.i18n));
-document.querySelectorAll("[data-i18n-html]").forEach(e => e.innerHTML = t(e.dataset.i18nHtml));
-document.querySelectorAll("[data-i18n-aria]").forEach(e => e.setAttribute("aria-label", t(e.dataset.i18nAria)));
+// Fill the marked elements in the language of <html lang>; render() does the rest.
+function fillTexts() {
+  LANG = document.documentElement.lang.startsWith("zh") ? "zh" : "en";
+  document.querySelectorAll("[data-i18n]").forEach(e => e.textContent = t(e.dataset.i18n));
+  document.querySelectorAll("[data-i18n-html]").forEach(e => e.innerHTML = t(e.dataset.i18nHtml));
+  document.querySelectorAll("[data-i18n-aria]").forEach(e => e.setAttribute("aria-label", t(e.dataset.i18nAria)));
+}
+fillTexts();
 
 const $ = id => document.getElementById(id);
 const send = (cmd, extra = {}) => window.chrome?.webview?.postMessage({ cmd, ...extra });
@@ -875,8 +899,14 @@ function fit() {
 
 function render(s) {
   document.body.classList.toggle("away", s.target === "remote"); // this PC's cursor is hidden then
-  const first = !S;
+  const first = !S, switched = document.documentElement.lang !== s.lang;
+  if (switched) {
+    stopRecording();
+    document.documentElement.lang = s.lang;
+    fillTexts();
+  }
   S = s;
+  if ($("language").value !== s.language) $("language").value = s.language;
   document.querySelectorAll(".pcName").forEach(e => e.textContent = s.computerName);
   const link = s.pairing ? ["warn", t("linkPairing")] : !s.paired ? ["warn", t("pairedNone")]
     : s.connected ? ["ok", t("linkConnected")] : ["", t("linkWaiting")];
@@ -904,12 +934,13 @@ function render(s) {
 
   $("ver").textContent = t("version", { v: s.version }); $("logPath").textContent = s.logPath;
   layout();
-  if (first) fit();
+  if (first || switched) fit();
 }
 
 // controls
 $("enabled").onclick = () => send("set", { key: "enabled", value: !(S && S.enabled) });
 $("switchNow").onclick = () => send("switch");
+$("language").onchange = e => send("set", { key: "language", value: e.target.value });
 $("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });
 $("swap").onclick = () => { const h = selHost(); if (h) { hostSet("swapAltWin", !h.swapAltWin); renderHost(); } };
 $("invertWheel").onclick = () => { const h = selHost(); if (h) { hostSet("invertWheel", !h.invertWheel); renderHost(); } };
@@ -925,7 +956,7 @@ let sel = null;
 const selHost = () => (S && S.macs || []).find(m => m.id === sel);
 const hostSet = (key, v) => { const h = selHost(); if (h) { h[key] = v; send("host", { key, value: { id: h.id, v } }); } };
 function renderPicker(el, macs) {
-  const sig = JSON.stringify(macs.map(m => [m.id, m.name, m.online, m.id === sel]));
+  const sig = LANG + JSON.stringify(macs.map(m => [m.id, m.name, m.online, m.id === sel]));
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   el.innerHTML = macs.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === sel}">${esc(m.name)}${m.online ? "" : `<span class="off">${t("offline")}</span>`}</button>`).join("");
@@ -972,8 +1003,9 @@ $("pairBtn").onclick = () => send("pair");
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function renderMacs(macs) {
   const list = $("macList");
-  if (list.dataset.sig === JSON.stringify(macs)) return; // keep focus when nothing changed
-  list.dataset.sig = JSON.stringify(macs);
+  const sig = LANG + JSON.stringify(macs);
+  if (list.dataset.sig === sig) return; // keep focus when nothing changed
+  list.dataset.sig = sig;
   list.innerHTML = macs.map(m => `
     <div class="row" data-id="${esc(m.id)}">
       <div class="label">${esc(m.name)}<small class="mac-state ${m.active ? "active" : ""}">${

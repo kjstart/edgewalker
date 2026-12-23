@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use edgewalker_core::config::{ModifierPreset, Settings};
+use edgewalker_core::config::{Language, ModifierPreset, Settings};
 use edgewalker_core::keymap::{hid_to_win_scancode, win_scancode_to_hid};
 use edgewalker_core::protocol::{Edge, KeyAction, Msg};
 use edgewalker_core::router::{Action, Decision, Input, Rect, Router, Target};
@@ -645,6 +645,8 @@ pub fn ui_state() -> Option<serde_json::Value> {
         let s = &a.settings;
         serde_json::json!({
             "version": edgewalker_core::APP_VERSION,
+            "language": s.language, // the setting
+            "lang": i18n::lang().html(), // the language in use
             "computerName": std::env::var("COMPUTERNAME").unwrap_or_else(|_| i18n::text().this_pc.into()),
             "target": if a.router.target() == Target::Remote { "remote" } else { "local" },
             "enabled": a.router.enabled(),
@@ -752,6 +754,16 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
                     rebuild_router();
                 }
             }
+        }
+        ("set", Some("language")) => {
+            let Some(l) = value.and_then(|v| v.as_str()).and_then(Language::from_name) else { return };
+            // The tray tooltip and the page follow in `update_tray` below;
+            // the tray menu and dialogs take their texts when they open.
+            with_app(|a| {
+                a.settings.language = l;
+                save_settings(a);
+                i18n::set(l);
+            });
         }
         ("set", Some("autostart")) => {
             if let Some(on) = flag {

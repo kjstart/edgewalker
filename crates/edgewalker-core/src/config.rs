@@ -31,6 +31,19 @@ pub enum Language {
     Auto,
 }
 
+impl Language {
+    /// The value with this name in the settings file; unlike loading a file,
+    /// an unknown name is refused.
+    pub fn from_name(name: &str) -> Option<Language> {
+        match name {
+            "auto" => Some(Language::Auto),
+            "en" => Some(Language::En),
+            "zh" => Some(Language::Zh),
+            _ => None,
+        }
+    }
+}
+
 /// What the other computer is (sets sensible key defaults and labels).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -398,6 +411,17 @@ mod tests {
         let s4: Settings = serde_json::from_str(r#"{"remote_edge":"Left","seam_cuts":[["a","b"]],"auto_reset_bluetooth":true,"idle_link_power_saving":true,"link_keepalive":true}"#).unwrap();
         assert_eq!((s4.remote_edge, s4.seam_cuts.len()), (Edge::Left, 1));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn language_names() {
+        for l in [Language::Auto, Language::En, Language::Zh] {
+            let saved = serde_json::to_value(l).unwrap();
+            assert_eq!(Language::from_name(saved.as_str().unwrap()), Some(l));
+        }
+        for name in ["", "xx", "EN", "zh-CN"] {
+            assert_eq!(Language::from_name(name), None, "{name:?}");
+        }
     }
 
     #[test]

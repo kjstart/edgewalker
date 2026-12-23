@@ -23,7 +23,8 @@ const PAGE: &str = include_str!("../ui/index.html");
 const PAGE_LANG: &str = "<html lang=\"en\">";
 
 /// The page in `lang`: its script picks the texts by `<html lang>` while it
-/// loads, so no other language is ever drawn.
+/// loads, so no other language is ever drawn. A later switch reaches an open
+/// page with the state.
 fn page(lang: crate::i18n::Lang) -> String {
     PAGE.replacen(PAGE_LANG, &format!("<html lang=\"{}\">", lang.html()), 1)
 }
@@ -368,5 +369,14 @@ mod tests {
         assert_eq!(PAGE.matches(PAGE_LANG).count(), 1);
         assert_eq!(page(Lang::En), PAGE);
         assert!(page(Lang::Zh).contains("<html lang=\"zh-CN\">"));
+    }
+
+    #[test]
+    fn language_choices_are_known() {
+        use edgewalker_core::config::Language;
+        let (_, list) = PAGE.split_once("<select id=\"language\"").unwrap();
+        let (list, _) = list.split_once("</select>").unwrap();
+        let got: Vec<_> = list.split("value=\"").skip(1).map(|o| Language::from_name(o.split('"').next().unwrap())).collect();
+        assert_eq!(got, [Some(Language::Auto), Some(Language::En), Some(Language::Zh)]);
     }
 }
