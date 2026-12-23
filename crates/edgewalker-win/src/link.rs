@@ -1,5 +1,5 @@
 //! Events from the HID link thread to the UI thread, buffer helpers, and the
-//! in-process simulated Mac used by `selftest`.
+//! in-process simulated device used by `selftest`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -11,21 +11,21 @@ use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
 
 #[derive(Debug, Clone)]
 pub enum LinkEvent {
-    /// The Mac subscribed to our input reports.
+    /// The device subscribed to our input reports.
     Up { info: LinkInfo },
-    /// Replies from the in-process model of the Mac screen (status, return edge).
+    /// Replies from the in-process model of the device screen (status, return edge).
     Msg(Msg),
     Down(String),
-    /// A new Mac was bonded; remember its device id.
+    /// A new device was bonded; remember its id.
     HidPaired(String),
-    /// Paired Macs: which are connected, which one gets the input.
+    /// Paired devices: which are connected, which one gets the input.
     Hosts(Vec<HostState>),
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct HostState {
     pub id: String,
-    /// Name the Mac reports over Bluetooth (may be empty).
+    /// Name the device reports over Bluetooth (may be empty).
     pub bt_name: String,
     pub online: bool,
     pub active: bool,
@@ -55,7 +55,7 @@ pub fn from_buffer(b: &IBuffer) -> windows::core::Result<Vec<u8>> {
     Ok(v)
 }
 
-/// In-process stand-in for the Mac (self-test only, no Bluetooth): runs the
+/// In-process stand-in for the device (self-test only, no Bluetooth): runs the
 /// core Receiver and feeds its replies back as link events. Injections are
 /// only counted.
 pub fn spawn_simulated(events: impl Fn(LinkEvent) + Send + Sync + 'static, injected: Arc<std::sync::atomic::AtomicU64>) -> LinkHandle {

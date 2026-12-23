@@ -78,7 +78,7 @@ impl Receiver {
         self.exits = exits;
     }
 
-    /// Change the pointer scale (Mac points per controller pixel) live.
+    /// Change the pointer scale (device points per controller pixel) live.
     pub fn set_scale(&mut self, scale: f64) {
         self.cfg.scale = scale;
     }

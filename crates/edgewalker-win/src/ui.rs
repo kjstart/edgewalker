@@ -77,7 +77,7 @@ pub fn push_state() {
     }
 }
 
-/// Ask the user to name a newly paired Mac.
+/// Ask the user to name a newly paired device.
 pub fn ask_name(id: &str) {
     // Also kept for a page that is still loading (sent again on "ready").
     PENDING_NAME.with(|p| *p.borrow_mut() = Some(id.to_string()));

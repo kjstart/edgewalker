@@ -1,6 +1,6 @@
 //! Keycode tables. Keys travel as USB HID keyboard usages (page 0x07):
 //! layout-independent physical key positions, like a real keyboard; the
-//! Mac's own keyboard layout turns them into characters.
+//! device's own keyboard layout turns them into characters.
 //!
 //! Tables were written from the public USB HID Usage Tables and the Windows
 //! scancode set 1 documentation; no code was copied from other projects.

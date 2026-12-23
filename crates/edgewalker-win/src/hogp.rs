@@ -1,11 +1,10 @@
 //! Standard Bluetooth LE HID peripheral (HID over GATT, service 0x1812):
-//! the Mac pairs with this PC as a keyboard + mouse in System Settings and
+//! the device pairs with this PC as a keyboard + mouse in its Bluetooth settings and
 //! needs no software.
 //!
-//! The Mac screen is modelled locally with the core `Receiver` (the same
-//! state machine the macOS app uses), so the controller knows the Mac pointer
-//! position and detects the return edge itself; `HidState` turns the model's
-//! output into HID reports.
+//! The device screen is modelled locally with the core `Receiver` state
+//! machine, so the controller knows the device pointer position and detects
+//! the return edge itself; `HidState` turns the model's output into HID reports.
 //!
 //! Security: GATT values require an encrypted (OS-bonded) link. Only in
 //! `--pair` mode is the PC discoverable; the first host that subscribes then
@@ -37,17 +36,17 @@ pub fn hlog(s: &str) {
 
 /// Pairing window: while set, the first host that subscribes is remembered.
 pub static PAIRING: AtomicBool = AtomicBool::new(false);
-/// Set by the tray to drop the paired Mac now (the link thread clears it).
+/// Set by the tray to drop the paired device now (the link thread clears it).
 pub static FORGET: AtomicBool = AtomicBool::new(false);
-/// Requests from the UI about paired Macs.
+/// Requests from the UI about paired devices.
 #[derive(Debug, Clone)]
 pub enum HostCmd {
-    /// Stop sending to this Mac and forget it.
+    /// Stop sending to this device and forget it.
     Forget(String),
 }
 
 /// The screen arrangement the router uses: `Msg::Enter { screen }` names a
-/// screen in it, and it says where the pointer may leave each Mac.
+/// screen in it, and it says where the pointer may leave each device.
 pub static LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
 
 pub fn set_layout(l: Layout) {
@@ -57,7 +56,7 @@ pub fn set_layout(l: Layout) {
 }
 
 /// Where the pointer may leave screen `i`: edges shared with this PC or
-/// with a connected Mac.
+/// with a connected device.
 fn exits_for(l: &Layout, i: usize, online: &[String]) -> Vec<(edgewalker_core::protocol::Edge, f64, f64)> {
     l.exits(i, |j| j == PC || l.screens[j].id.as_ref().is_some_and(|id| online.contains(id)))
 }
@@ -87,14 +86,14 @@ const BATTERY_SERVICE: u16 = 0x180F;
 const BATTERY_LEVEL: u16 = 0x2A19;
 
 pub struct HogpParams {
-    pub mac_width: u32,
-    pub mac_height: u32,
+    pub screen_width: u32,
+    pub screen_height: u32,
     pub pointer_scale: f64,
     pub pointer_mode: PointerMode,
-    /// Pointer report period; must stay below what the Mac consumes.
+    /// Pointer report period; must stay below what the device consumes.
     pub report_interval_ms: f64,
     pub invert_wheel: bool,
-    /// Device ids (WinRT) of the paired Macs, in pairing order. Several Macs
+    /// Device ids (WinRT) of the paired devices, in pairing order. Several devices
     /// may stay connected at once; reports go to one of them (the active one).
     pub hosts: Vec<String>,
     /// Accept the next new host that subscribes.
@@ -116,7 +115,7 @@ fn e(step: &'static str) -> impl Fn(windows::core::Error) -> String {
 }
 
 /// How long one Windows call may take while the service is published, and
-/// while a Mac may be waiting for the thread.
+/// while a device may be waiting for the thread.
 const WINRT_WAIT: Duration = Duration::from_secs(10);
 const WINRT_WAIT_SERVING: Duration = Duration::from_secs(3);
 
@@ -360,7 +359,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     let ap = GattServiceProviderAdvertisingParameters::new().map_err(e("adv"))?;
     ap.SetIsConnectable(true).map_err(e("adv"))?;
     // Always discoverable: with IsDiscoverable=false the WinRT advertisement
-    // can stay in Created and the bonded Mac cannot reconnect (measured
+    // can stay in Created and the bonded device cannot reconnect (measured
     // windows-ble-hid notes the same). Other hosts may see the
     // PC, but only the paired `hid_host` ever receives reports.
     ap.SetIsDiscoverable(true).map_err(e("adv"))?;
@@ -400,7 +399,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
 
 /// Allowed subscriber for reports, if connected.
 ///
-/// Windows can list one Mac more than once: the subscription of a link that
+/// Windows can list one device more than once: the subscription of a link that
 /// has gone stays in the list next to the one of the new link. A report sent
 /// to the old one completes without error and reaches nobody, so take the
 /// subscription whose session is active, and the newest of those.
@@ -447,8 +446,8 @@ fn describe_clients(c: &GattLocalCharacteristic) -> String {
 }
 
 
-/// Remove Windows' own Bluetooth pairing with a forgotten Mac (Bluetooth LE
-/// and classic, same address), so the Mac can pair afresh after it forgets
+/// Remove Windows' own Bluetooth pairing with a forgotten device (Bluetooth LE
+/// and classic, same address), so the device can pair afresh after it forgets
 /// this PC too. Runs on its own thread: unpairing can take a second or two.
 fn unpair_windows(id: String) {
     std::thread::spawn(move || {
@@ -470,7 +469,7 @@ fn unpair_windows(id: String) {
     });
 }
 
-/// Device objects of paired (and candidate) Macs, held for the life of the
+/// Device objects of paired (and candidate) devices, held for the life of the
 /// link thread: dropping the last reference to a BluetoothLEDevice can make
 /// Windows close that link, so they are fetched once and kept. A status
 /// change marks the connection state dirty.
@@ -517,8 +516,8 @@ impl LinkWatch {
         d
     }
 
-    /// True when the Mac has a live Bluetooth link. Windows keeps a bonded
-    /// Mac listed as subscribed after it disconnects or forgets this PC, so
+    /// True when the device has a live Bluetooth link. Windows keeps a bonded
+    /// device listed as subscribed after it disconnects or forgets this PC, so
     /// a subscription alone does not mean it is there. Without a device
     /// object, fall back to whether its GATT session is active.
     fn live(&mut self, id: &str, dirty: &Arc<AtomicBool>, c: &Chars) -> bool {
@@ -576,7 +575,7 @@ fn link_stuck(paused_for: Duration, since_slow: Duration) -> bool {
     paused_for >= STUCK_AFTER && since_slow < STUCK_EVIDENCE
 }
 
-/// Longest wait for the Mac to set up a link it has just made.
+/// Longest wait for the device to set up a link it has just made.
 const SETTLE_MAX: Duration = Duration::from_secs(5);
 
 /// True while a link still has the parameters of a connection that was just
@@ -695,7 +694,7 @@ mod tests {
 
     #[test]
     fn a_report_that_never_completes_does_not_hold_the_pointer() {
-        // The first report to a reconnected Mac never completed;
+        // The first report to a reconnected device never completed;
         // the model stood still and the pointer could not reach the return edge.
         assert_eq!(motion_gate(false, false, 1, 1, true), MotionGate::ModelOnly);
         assert_eq!(motion_gate(true, false, 1, 1, true), MotionGate::ModelOnly);
@@ -723,7 +722,7 @@ mod tests {
     }
 }
 
-/// Last part of a device id (the Mac's Bluetooth address), for logs.
+/// Last part of a device id (the device's Bluetooth address), for logs.
 fn addr_tail(id: &str) -> &str {
     id.rsplit('-').next().unwrap_or("?")
 }
@@ -758,8 +757,8 @@ fn fully_subscribed(c: &Chars, id: &str, mode: PointerMode) -> bool {
 /// (diagnostic: checks that Windows accepts the HID GATT database).
 pub fn publish_test(secs: u64) -> Result<(), String> {
     let p = HogpParams {
-        mac_width: 1512,
-        mac_height: 982,
+        screen_width: 1512,
+        screen_height: 982,
         pointer_scale: 1.0,
         pointer_mode: PointerMode::Absolute,
         report_interval_ms: 17.0,
@@ -787,7 +786,7 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
 /// Live pointer report period in ms (f64 bits), changed from the tray.
 /// 0 = use the start-up value. Never below MIN_REPORT_INTERVAL_MS.
 pub static INTERVAL_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Hard floor: the Mac grants a 15 ms connection interval; queuing faster
+/// Hard floor: a Mac grants a 15 ms connection interval; queuing faster
 /// than that filled the adapter.
 pub const MIN_REPORT_INTERVAL_MS: f64 = 15.0;
 
@@ -871,7 +870,7 @@ struct Health<'a> {
 impl<'a> Health<'a> {
     /// Look at the advertising state, and ask again at the earliest.
     const LOOK_EVERY: Duration = Duration::from_secs(1);
-    /// Ask for the adapter: no Mac connected / a Mac connected.
+    /// Ask for the adapter: no device connected / a device connected.
     const PROBE_IDLE: Duration = Duration::from_secs(2);
     const PROBE_SERVING: Duration = Duration::from_secs(5);
 
@@ -882,7 +881,7 @@ impl<'a> Health<'a> {
     }
 
     /// `hurry`: a link changed, so look at the adapter soon.
-    fn check(&mut self, mac_online: bool, hurry: bool) -> Option<&'static str> {
+    fn check(&mut self, device_online: bool, hurry: bool) -> Option<&'static str> {
         self.hurry |= hurry;
         let answer = match &self.probe {
             None => None,
@@ -913,7 +912,7 @@ impl<'a> Health<'a> {
             }
             let every = if self.hurry || self.seen.missing > 0 || self.doubtful_since.is_some() {
                 Self::LOOK_EVERY
-            } else if mac_online {
+            } else if device_online {
                 Self::PROBE_SERVING
             } else {
                 Self::PROBE_IDLE
@@ -930,7 +929,7 @@ impl<'a> Health<'a> {
             }
         }
         self.seen.doubtful_for = self.doubtful_since.map(|t| t.elapsed());
-        self.seen.mac_online = mac_online;
+        self.seen.device_online = device_online;
         self.seen.pairing = PAIRING.load(Ordering::SeqCst);
         service_lost(&self.seen)
     }
@@ -972,7 +971,7 @@ fn idle(out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, time: Durati
     true
 }
 
-/// The link thread: publish the service, serve the Macs, and when the service
+/// The link thread: publish the service, serve the devices, and when the service
 /// is lost (adapter unplugged) or cannot be published yet, try again until it
 /// works (`recovery`). One log line per change, not per attempt.
 fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: Ev, log: &dyn Fn(String)) {
@@ -1003,7 +1002,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                 if advertised(&pubd.hid.0) {
                     lines.take().into_iter().for_each(log);
                     if let Some(t) = down_since.take() {
-                        say(format!("HID service is back after {:.1} s; paired Macs can reconnect", t.elapsed().as_secs_f64()));
+                        say(format!("HID service is back after {:.1} s; paired devices can reconnect", t.elapsed().as_secs_f64()));
                     }
                 } else {
                     down_since.get_or_insert_with(Instant::now);
@@ -1042,23 +1041,23 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     }
 }
 
-/// Serve the paired Macs until the app closes or the service is lost. All
+/// Serve the paired devices until the app closes or the service is lost. All
 /// connection state lives here, so a new service starts fresh; `p.hosts`
-/// (the paired Macs) carries over.
+/// (the paired devices) carries over.
 fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: &Ev, log: &dyn Fn(String), pubd: &Published, dirty: Arc<AtomicBool>) -> End {
     let mut health = Health::new(pubd);
     let mut next_tick = Instant::now();
-    let bounds = Bounds { x: 0.0, y: 0.0, w: p.mac_width as f64, h: p.mac_height as f64 };
+    let bounds = Bounds { x: 0.0, y: 0.0, w: p.screen_width as f64, h: p.screen_height as f64 };
     let mut model = Receiver::new(ReceiverConfig { scale: p.pointer_scale, ..ReceiverConfig::default() }, bounds);
     let mut hid = HidState::new(p.pointer_mode, bounds, p.invert_wheel);
     let t0 = Instant::now();
-    // The Mac that gets the reports now (the router's `Enter` picks it).
+    // The device that gets the reports now (the router's `Enter` picks it).
     let mut connected: Option<(String, Option<BluetoothLEDevice>)> = None;
-    // Connected paired Macs: device handle and connection interval (ms).
+    // Connected paired devices: device handle and connection interval (ms).
     let mut devs: std::collections::HashMap<String, (Option<BluetoothLEDevice>, Option<f64>)> = Default::default();
-    // At least one paired Mac connected (what the router sees as "the link").
+    // At least one paired device connected (what the router sees as "the link").
     let mut link_up = false;
-    // Last pointer position on each Mac (a hotkey switch resumes there).
+    // Last pointer position on each device (a hotkey switch resumes there).
     let mut pointers: std::collections::HashMap<String, (f64, f64)> = Default::default();
     let mut names: std::collections::HashMap<String, String> = Default::default();
     let mut last_online: Vec<String> = Vec::new();
@@ -1066,14 +1065,14 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let mut last_pair_check = Instant::now();
     let params_changed = Arc::new(AtomicBool::new(false));
     let mut watch = LinkWatch { devs: Default::default(), failed: Default::default(), params_changed: params_changed.clone() };
-    // Experiment of 0.14.4: ask each Mac for ThroughputOptimized parameters
+    // Experiment of 0.14.4: ask each device for ThroughputOptimized parameters
     // once it has been online for PARAMS_AFTER and hold the request while it
     // stays online. Result on two Macs (macOS): Windows returns
     // Success, the Macs change nothing (one stays at peripheral latency 22).
     // Off since 0.14.5; kept so the question can be asked of other hosts.
     const HOLD_PREFERRED_PARAMS: bool = false;
     const PARAMS_AFTER: Duration = Duration::from_secs(2);
-    // Per online Mac: when it came online (after the debounce), the held
+    // Per online device: when it came online (after the debounce), the held
     // request (None = asked, failed), and its last logged link parameters.
     let mut online_since: std::collections::HashMap<String, Instant> = Default::default();
     let mut held_params: std::collections::HashMap<String, Option<BluetoothLEPreferredConnectionParametersRequest>> = Default::default();
@@ -1082,15 +1081,15 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let mut link_params_at: std::collections::HashMap<String, Instant> = Default::default();
     let mut settling_logged = false;
     let mut warned_unpaired = false;
-    // Debounce of each Mac's online state: a change counts once it has held
-    // for DEBOUNCE (a reconnecting Mac flaps for a few seconds).
+    // Debounce of each device's online state: a change counts once it has held
+    // for DEBOUNCE (a reconnecting device flaps for a few seconds).
     const DEBOUNCE: Duration = Duration::from_millis(1000);
     let mut flips: std::collections::HashMap<String, Instant> = Default::default();
     let mut force_report = false;
     // Re-run the connection-state pass at this instant (debounce, retries).
     let mut recheck_at: Option<Instant> = None;
     let mut last_status_check = Instant::now();
-    // Watchdog for the link to the Mac with the pointer (`keep_paused`): when
+    // Watchdog for the link to the device with the pointer (`keep_paused`): when
     // its pointer reports stay slow, pointer motion is paused; a probe report
     // then goes out every PROBE_EVERY until one completes fast again.
     const PROBE_EVERY: Duration = Duration::from_millis(500);
@@ -1121,8 +1120,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let mut last_param_poll = Instant::now();
     let mut cur_interval_ms: Option<f64> = None;
     let mut warned_others = false;
-    // Macs forgotten here that are still connected at the Bluetooth level.
-    // Pairing skips them until they disconnect, so "Pair" waits for a new Mac
+    // Devices forgotten here that are still connected at the Bluetooth level.
+    // Pairing skips them until they disconnect, so "Pair" waits for a new device
     // instead of taking back the one just forgotten.
     let mut forgotten: std::collections::HashSet<String> = Default::default();
 
@@ -1134,7 +1133,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     // positions only add lag).
     // Safety bound only: the fixed report period below is what prevents a
     // backlog (completion only means "queued", measured: 116
-    // sends/s completed fine while the Mac lagged 3 s behind).
+    // sends/s completed fine while a Mac lagged 3 s behind).
     // Pointer reports wait while one is in flight, so a key report never
     // queues behind more than one pointer report; keys are never held back.
     const MAX_INFLIGHT: usize = 1;
@@ -1186,7 +1185,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
         }
         // ---- the service itself: gone with its adapter?
         if let Some(why) = health.check(!last_online.is_empty(), dirty.load(Ordering::SeqCst)) {
-            // As when every Mac disconnects: the router takes the input back
+            // As when every device disconnects: the router takes the input back
             // to this PC. Held keys and buttons are gone with this state.
             if link_up {
                 ev(LinkEvent::Down("Bluetooth service lost".into()));
@@ -1210,9 +1209,9 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             let _ = model.set_accepting(false);
             hid.release_all();
             if std::mem::take(&mut link_up) {
-                ev(LinkEvent::Down("paired Macs forgotten".into()));
+                ev(LinkEvent::Down("paired devices forgotten".into()));
             }
-            log("all paired Macs forgotten".into());
+            log("all paired devices forgotten".into());
             dirty.store(true, Ordering::SeqCst);
         }
         // While pairing, re-check once a second (hosts that subscribed before
@@ -1231,7 +1230,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     flips.remove(id);
                     unpair_windows(id.clone());
                     devs.remove(id);
-                    log(format!("forgot paired Mac {}", names.get(id).cloned().unwrap_or_else(|| id.clone())));
+                    log(format!("forgot paired device {}", names.get(id).cloned().unwrap_or_else(|| id.clone())));
                     if connected.as_ref().is_some_and(|(c, _)| c == id) {
                         connected = None;
                         clients = None;
@@ -1248,7 +1247,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             recheck_at = None;
             dirty.store(true, Ordering::SeqCst);
         }
-        // The pointer Mac's link state, at most 10 times a second.
+        // The pointer device's link state, at most 10 times a second.
         let mut target_down = false;
         if last_status_check.elapsed() >= Duration::from_millis(100) {
             last_status_check = Instant::now();
@@ -1261,7 +1260,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             // Pairing: the first new host that subscribed to everything is added.
             if PAIRING.load(Ordering::SeqCst) {
                 if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id, p.pointer_mode) && watch.live(id, &dirty, &pubd.chars)).cloned() {
-                    log(format!("remembering paired Mac {id} ({} paired now)", p.hosts.len() + 1));
+                    log(format!("remembering paired device {id} ({} paired now)", p.hosts.len() + 1));
                     PAIRING.store(false, Ordering::SeqCst);
                     p.hosts.push(id.clone());
                     ev(LinkEvent::HidPaired(id));
@@ -1273,13 +1272,13 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 warned_others = true;
             }
             if p.hosts.is_empty() && !subs.is_empty() && !PAIRING.load(Ordering::SeqCst) && !warned_unpaired {
-                log("a host subscribed but pairing is off; use Pairing › Pair a Mac".into());
+                log("a host subscribed but pairing is off; use Pairing › Pair a device".into());
                 warned_unpaired = true;
             }
-            // Which paired Macs are connected now. A change of a Mac's state
-            // counts once it has held for DEBOUNCE, so a Mac that flaps while
+            // Which paired devices are connected now. A change of a device's state
+            // counts once it has held for DEBOUNCE, so a device that flaps while
             // it reconnects is handled once (a real disconnect of the pointer
-            // Mac still returns the pointer within about a second).
+            // device still returns the pointer within about a second).
             let raw: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode) && watch.live(h, &dirty, &pubd.chars)).cloned().collect();
             let now = Instant::now();
             let mut online: Vec<String> = Vec::new();
@@ -1319,30 +1318,30 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 let dev = watch.dev(id, &dirty);
                 let n = dev.as_ref().and_then(|d| d.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
                 names.insert(id.clone(), if n.is_empty() { id.clone() } else { n });
-                // A Mac already paired here that comes back while "Pair" waits is
-                // not the new Mac (0.13.2 wrongly ended pairing on it).
+                // A device already paired here that comes back while "Pair" waits is
+                // not the new device (0.13.2 wrongly ended pairing on it).
                 if PAIRING.load(Ordering::SeqCst) {
-                    log(format!("paired Mac {id} reconnected while pairing; still waiting for a new Mac"));
+                    log(format!("paired device {id} reconnected while pairing; still waiting for a new device"));
                 }
                 // The preferred-parameters request (if HOLD_PREFERRED_PARAMS)
-                // waits until the Mac has been online for PARAMS_AFTER.
+                // waits until the device has been online for PARAMS_AFTER.
                 let iv = dev.as_ref().and_then(|d| d.GetConnectionParameters().ok()).and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
-                log(format!("Mac connected: {:?} ({}) interval={:?} ms", names.get(id), addr_tail(id), iv));
+                log(format!("device connected: {:?} ({}) interval={:?} ms", names.get(id), addr_tail(id), iv));
                 devs.insert(id.clone(), (dev, iv));
             }
             let changed = online != last_online || std::mem::take(&mut force_report);
             if changed {
                 let list: Vec<String> = online.iter().map(|i| names.get(i).cloned().unwrap_or_default()).collect();
-                log(format!("paired Macs connected: {}/{} {:?}; advertising {:?}", online.len(), p.hosts.len(), list, pubd.hid.0.AdvertisementStatus().ok()));
+                log(format!("paired devices connected: {}/{} {:?}; advertising {:?}", online.len(), p.hosts.len(), list, pubd.hid.0.AdvertisementStatus().ok()));
                 last_online = online.clone();
             }
             if connected.as_ref().is_some_and(|(id, _)| !online.contains(id)) {
-                // The Mac with the pointer dropped; the router learns it from
+                // The device with the pointer dropped; the router learns it from
                 // the host list below and takes the input back.
                 connected = None;
                 let _ = model.on_link_down();
                 hid.release_all();
-                log("the Mac with the pointer disconnected".into());
+                log("the device with the pointer disconnected".into());
             }
             if changed {
                 // Neighbors came or went: update where the pointer may leave.
@@ -1361,11 +1360,11 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 while out_rx.try_recv().is_ok() {} // never replay stale input
                 let _ = model.set_accepting(true);
                 ev(LinkEvent::Up { info });
-                ev(LinkEvent::Msg(Msg::Status { accepting: true, width: p.mac_width as u16, height: p.mac_height as u16 }));
+                ev(LinkEvent::Msg(Msg::Status { accepting: true, width: p.screen_width as u16, height: p.screen_height as u16 }));
             } else if online.is_empty() && link_up {
                 link_up = false;
                 let _ = model.set_accepting(false);
-                ev(LinkEvent::Down("no paired Mac connected".into()));
+                ev(LinkEvent::Down("no paired device connected".into()));
             }
             let active = connected.as_ref().map(|(id, _)| id.clone());
             let snapshot: Vec<HostState> = p
@@ -1379,7 +1378,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             }
         }
 
-        // ---- link parameters of every online Mac (not only the pointer one)
+        // ---- link parameters of every online device (not only the pointer one)
         if HOLD_PREFERRED_PARAMS {
             for (id, since) in &online_since {
                 if held_params.contains_key(id) || since.elapsed() < PARAMS_AFTER {
@@ -1404,7 +1403,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     link_params.insert(id.clone(), v);
                     link_params_at.insert(id.clone(), Instant::now());
                     if connected.as_ref().is_some_and(|(c, _)| c == id) {
-                        last_param_poll = Instant::now() - Duration::from_secs(1); // pointer Mac: re-read now
+                        last_param_poll = Instant::now() - Duration::from_secs(1); // pointer device: re-read now
                     }
                 }
             }
@@ -1505,8 +1504,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             stuck_reported = true;
             log(format!("link to {} has not recovered {} s after pointer reports were paused: stuck", addr_tail(id), paused_since.elapsed().as_secs()));
         }
-        // The router sends the pointer to a Mac: make it the one that gets
-        // the reports (the previous Mac already released everything).
+        // The router sends the pointer to a device: make it the one that gets
+        // the reports (the previous device already released everything).
         let mut msg = msg;
         if let Some(Msg::Enter { screen, .. }) = msg {
             let pick = LAYOUT.lock().ok().and_then(|g| {
@@ -1534,7 +1533,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                         recent.clear();
                         motion_paused = false;
                         latency_capped = false;
-                        last_snapshot.clear(); // report the new active Mac
+                        last_snapshot.clear(); // report the new active device
                         dirty.store(true, Ordering::SeqCst);
                     }
                     if let Some(Msg::Enter { edge, pos, .. }) = &msg {
@@ -1543,7 +1542,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     model.set_exits(Some(exits));
                 }
                 _ => {
-                    log(format!("pointer entry to screen {screen} dropped: that Mac is not connected"));
+                    log(format!("pointer entry to screen {screen} dropped: that device is not connected"));
                     msg = None;
                     last_snapshot.clear(); // remind the router who is online
                     dirty.store(true, Ordering::SeqCst);
@@ -1558,7 +1557,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
         let g = HOST_PARAMS_GEN.load(Ordering::SeqCst);
         if g != params_gen {
             params_gen = g;
-            let hp = host_params(&host_id).unwrap_or(HostParams { width: p.mac_width as f64, height: p.mac_height as f64, scale: p.pointer_scale, invert_wheel: p.invert_wheel });
+            let hp = host_params(&host_id).unwrap_or(HostParams { width: p.screen_width as f64, height: p.screen_height as f64, scale: p.pointer_scale, invert_wheel: p.invert_wheel });
             let b = Bounds { x: 0.0, y: 0.0, w: hp.width.max(1.0), h: hp.height.max(1.0) };
             model.set_bounds(b);
             model.set_scale(hp.scale);
@@ -1616,7 +1615,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             pace_ms = pace_ms.max(LATENCY_CAP_MS);
         }
         // Avoid a backlog: half rate for 1.5 s after a long idle, while the
-        // link (and the Mac) wake up; reports are absolute, so fewer of them
+        // link (and the device) wake up; reports are absolute, so fewer of them
         // only cost smoothness, never position.
         if Instant::now() < warmup_until {
             pace_ms *= 2.0;
@@ -1672,7 +1671,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             if settling != settling_logged {
                 settling_logged = settling;
                 if settling {
-                    log(format!("link to {} was just made; holding pointer reports until the Mac sets it up", addr_tail(&host_id)));
+                    log(format!("link to {} was just made; holding pointer reports until the device sets it up", addr_tail(&host_id)));
                 } else {
                     log(format!("link to {} is set up; pointer reports resume", addr_tail(&host_id)));
                 }

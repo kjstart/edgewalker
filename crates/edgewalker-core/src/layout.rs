@@ -1,6 +1,6 @@
-//! Screen arrangement: this PC and the paired Macs as rectangles in one
+//! Screen arrangement: this PC and the paired devices as rectangles in one
 //! plane, like macOS's display arrangement. Units: the PC's logical pixels
-//! and the Macs' points (both are "about the size of a point").
+//! and the devices' points (both are "about the size of a point").
 //!
 //! The pointer crosses from one screen to another where the two share an
 //! edge segment: the facing edges lie on the same line and their spans
@@ -60,7 +60,7 @@ impl LRect {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
-    /// None = this PC; otherwise the Mac's device id.
+    /// None = this PC; otherwise the device's id.
     pub id: Option<String>,
     pub rect: LRect,
     /// Connected right now (this PC always is).
@@ -71,7 +71,7 @@ pub struct Screen {
 pub struct Layout {
     /// `screens[0]` is this PC.
     pub screens: Vec<Screen>,
-    /// Pairs of Macs (device ids, either order) whose shared edge the person
+    /// Pairs of devices (device ids, either order) whose shared edge the person
     /// switched off: the pointer does not cross there.
     pub cut: Vec<(String, String)>,
     /// Shortened crossings, already fitted to the shared stretches
@@ -84,7 +84,7 @@ pub struct Layout {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SeamRange {
-    /// The two screens (either order): a Mac's device id or `PC_ID`.
+    /// The two screens (either order): a device id or `PC_ID`.
     pub a: String,
     pub b: String,
     /// Fractions 0..=1 of the shared stretch, in the direction of increasing
@@ -150,11 +150,11 @@ pub const PC: usize = 0;
 const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
 
 impl Layout {
-    /// The PC at the origin and one Mac of the same size beyond `edge`.
-    pub fn single(pc_w: f64, pc_h: f64, mac_w: f64, mac_h: f64, edge: Edge) -> Layout {
+    /// The PC at the origin and one device of the same size beyond `edge`.
+    pub fn single(pc_w: f64, pc_h: f64, device_w: f64, device_h: f64, edge: Edge) -> Layout {
         let mut l = Layout::pc_only(pc_w, pc_h);
-        let rect = l.free_spot(mac_w, mac_h, edge);
-        l.screens.push(Screen { id: Some("mac".into()), rect, online: true });
+        let rect = l.free_spot(device_w, device_h, edge);
+        l.screens.push(Screen { id: Some("device".into()), rect, online: true });
         l
     }
 
@@ -333,7 +333,7 @@ impl Layout {
         v
     }
 
-    /// Indices of Macs the pointer cannot reach from the PC (through any
+    /// Indices of devices the pointer cannot reach from the PC (through any
     /// chain of shared edges, ignoring who is online).
     pub fn unreachable(&self) -> Vec<usize> {
         let mut seen = vec![false; self.screens.len()];
@@ -355,31 +355,31 @@ impl Layout {
 mod tests {
     use super::*;
 
-    fn mac(id: &str, x: f64, y: f64, w: f64, h: f64) -> Screen {
+    fn device(id: &str, x: f64, y: f64, w: f64, h: f64) -> Screen {
         Screen { id: Some(id.into()), rect: LRect { x, y, w, h }, online: true }
     }
 
     #[test]
-    fn single_mac_to_the_right() {
+    fn single_device_to_the_right() {
         let l = Layout::single(1920.0, 1080.0, 1512.0, 982.0, Edge::Right);
         assert_eq!(l.screens[1].rect, LRect { x: 1920.0, y: 0.0, w: 1512.0, h: 982.0 });
-        // middle of the PC's right edge lands at y=540 on the Mac
+        // middle of the PC's right edge lands at y=540 on the device
         let (i, e, f) = l.neighbor(PC, Edge::Right, 540.0).unwrap();
         assert_eq!((i, e), (1, Edge::Left));
         assert_eq!(f, LRect { x: 0.0, y: 0.0, w: 1.0, h: 982.0 }.frac(Edge::Left, 540.0));
-        // below the Mac's bottom: nothing there
+        // below the device's bottom: nothing there
         assert!(l.neighbor(PC, Edge::Right, 1000.0).is_none());
-        // back from the Mac's left edge
+        // back from the device's left edge
         assert_eq!(l.neighbor(1, Edge::Left, 100.0).map(|n| (n.0, n.1)), Some((PC, Edge::Right)));
         assert!(l.neighbor(1, Edge::Right, 100.0).is_none());
     }
 
     #[test]
-    fn a_cut_edge_between_two_macs_stops_the_pointer() {
-        // PC, Mac A to its right, Mac B below A (touching A only).
+    fn a_cut_edge_between_two_devices_stops_the_pointer() {
+        // PC, device A to its right, device B below A (touching A only).
         let mut l = Layout::pc_only(1920.0, 1080.0);
-        l.screens.push(mac("a", 1920.0, -400.0, 1440.0, 900.0));
-        l.screens.push(mac("b", 1920.0, 500.0, 1440.0, 900.0));
+        l.screens.push(device("a", 1920.0, -400.0, 1440.0, 900.0));
+        l.screens.push(device("b", 1920.0, 500.0, 1440.0, 900.0));
         assert_eq!(l.neighbor(1, Edge::Bottom, 2500.0).map(|n| n.0), Some(2));
         assert!(l.touching(1, 2));
         l.cut.push(("b".into(), "a".into()));
@@ -416,8 +416,8 @@ mod tests {
     }
 
     #[test]
-    fn shortened_crossing_between_pc_and_mac() {
-        // Every side, with the Mac offset so only part of each edge is shared.
+    fn shortened_crossing_between_pc_and_device() {
+        // Every side, with the device offset so only part of each edge is shared.
         for (e, x, y, seg) in [
             (Edge::Right, 1920.0, 300.0, (300.0, 1080.0)),
             (Edge::Left, -1440.0, -200.0, (0.0, 700.0)),
@@ -425,7 +425,7 @@ mod tests {
             (Edge::Bottom, -240.0, 1080.0, (0.0, 1200.0)),
         ] {
             let mut l = Layout::pc_only(1920.0, 1080.0);
-            l.screens.push(mac("a", x, y, 1440.0, 900.0));
+            l.screens.push(device("a", x, y, 1440.0, 900.0));
             l.set_ranges(&[range("a", PC_ID, 0.25, 0.5)]);
             let len = seg.1 - seg.0;
             let (lo, hi) = (seg.0 + len * 0.25, seg.0 + len * 0.5);
@@ -436,11 +436,11 @@ mod tests {
     }
 
     #[test]
-    fn shortened_crossing_between_macs_with_a_cut() {
+    fn shortened_crossing_between_devices_with_a_cut() {
         // B is right of A, 450 lower: they share y 450..900.
         let mut l = Layout::pc_only(1920.0, 1080.0);
-        l.screens.push(mac("a", 1920.0, 0.0, 1440.0, 900.0));
-        l.screens.push(mac("b", 3360.0, 450.0, 1440.0, 900.0));
+        l.screens.push(device("a", 1920.0, 0.0, 1440.0, 900.0));
+        l.screens.push(device("b", 3360.0, 450.0, 1440.0, 900.0));
         l.set_ranges(&[range("b", "a", 1.0 / 3.0, 2.0 / 3.0)]);
         crosses_only(&l, 1, Edge::Right, 2, 600.0, 750.0);
         crosses_only(&l, 2, Edge::Left, 1, 600.0, 750.0);
@@ -459,8 +459,8 @@ mod tests {
     fn a_wall_does_not_block_the_screen_next_to_it() {
         // A over B, both right of the PC; the PC-A crossing is its top half.
         let mut l = Layout::pc_only(1920.0, 1080.0);
-        l.screens.push(mac("a", 1920.0, 0.0, 1440.0, 500.0));
-        l.screens.push(mac("b", 1920.0, 500.0, 1440.0, 500.0));
+        l.screens.push(device("a", 1920.0, 0.0, 1440.0, 500.0));
+        l.screens.push(device("b", 1920.0, 500.0, 1440.0, 500.0));
         l.set_ranges(&[range(PC_ID, "a", 0.0, 0.5)]);
         for (t, to) in [(0.0, Some(1)), (250.0, Some(1)), (260.0, None), (498.0, None), (500.0, Some(2)), (1000.0, Some(2))] {
             assert_eq!(l.neighbor(PC, Edge::Right, t).map(|n| n.0), to, "at {t}");
@@ -479,13 +479,13 @@ mod tests {
     }
 
     #[test]
-    fn half_screen_offsets_and_mac_next_to_mac() {
-        // PC 1920x1080; Mac A to the left, shifted half a screen down;
-        // Mac B left of A; Mac C above the PC's right half.
+    fn half_screen_offsets_and_device_next_to_device() {
+        // PC 1920x1080; device A to the left, shifted half a screen down;
+        // device B left of A; device C above the PC's right half.
         let mut l = Layout::pc_only(1920.0, 1080.0);
-        l.screens.push(mac("a", -1440.0, 450.0, 1440.0, 900.0));
-        l.screens.push(mac("b", -2880.0, 450.0, 1440.0, 900.0));
-        l.screens.push(mac("c", 960.0, -900.0, 1440.0, 900.0));
+        l.screens.push(device("a", -1440.0, 450.0, 1440.0, 900.0));
+        l.screens.push(device("b", -2880.0, 450.0, 1440.0, 900.0));
+        l.screens.push(device("c", 960.0, -900.0, 1440.0, 900.0));
         // PC left edge at y=300 is above A: blocked; at y=600 enters A
         assert!(l.neighbor(PC, Edge::Left, 300.0).is_none());
         let (i, e, f) = l.neighbor(PC, Edge::Left, 600.0).unwrap();
@@ -507,7 +507,7 @@ mod tests {
         // offline screens are not exits when asked
         assert!(!l.exits(1, |i| i != 2).iter().any(|e| e.0 == Edge::Left));
         assert!(l.unreachable().is_empty());
-        l.screens.push(mac("lost", 5000.0, 5000.0, 100.0, 100.0));
+        l.screens.push(device("lost", 5000.0, 5000.0, 100.0, 100.0));
         assert_eq!(l.unreachable(), vec![4]);
     }
 

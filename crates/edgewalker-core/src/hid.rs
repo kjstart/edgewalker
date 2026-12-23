@@ -1,12 +1,12 @@
-//! Standard Bluetooth HID (HID over GATT) reports for driving a Mac that runs
+//! Standard Bluetooth HID (HID over GATT) reports for driving a device that runs
 //! no Edgewalker software.
 //!
 //! The pointer is sent as an **absolute** position by default: the controller
 //! runs the [`crate::receiver::Receiver`] state machine locally as a model of
-//! the Mac screen, so it always knows where the Mac pointer is and detects the
+//! the device screen, so it always knows where the device pointer is and detects the
 //! return edge itself. A relative-mouse report is also declared as a fallback
 //! (`PointerMode::Relative`), in which case the model is only an estimate
-//! (the Mac applies its own acceleration).
+//! (the device applies its own acceleration).
 //!
 //! The report descriptor was written from the USB HID 1.11 spec and HID Usage
 //! Tables; the keyboard part follows the boot-keyboard layout.
@@ -395,7 +395,7 @@ mod tests {
         let d = router.handle(Input::MouseMove { x: 1919, y: 540 }, 1000);
         pump!(d, &mut model, &mut hid);
         assert_eq!(router.target(), Target::Remote);
-        // entered at the Mac's left edge, middle height
+        // entered at the device's left edge, middle height
         assert!(matches!(reports.last(), Some(Report::MouseAbs([0, x0, x1, ..])) if u16::from_le_bytes([*x0, *x1]) < 100));
         let d = router.handle(Input::MouseMove { x: 960 + 500, y: 540 }, 1200);
         pump!(d, &mut model, &mut hid);

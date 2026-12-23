@@ -1,5 +1,5 @@
 //! Edgewalker core: platform-independent routing, the receiver model of
-//! the Mac screen, HID report building, keymaps and settings.
+//! the device screen, HID report building, keymaps and settings.
 
 pub mod config;
 pub mod hid;

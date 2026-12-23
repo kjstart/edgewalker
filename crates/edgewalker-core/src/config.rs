@@ -1,5 +1,5 @@
-//! Persistent settings (JSON): layout, hotkeys, modifier mapping, Mac display
-//! and pointer parameters, the paired Mac's device id. Never holds input
+//! Persistent settings (JSON): layout, hotkeys, modifier mapping, device display
+//! and pointer parameters, the paired device's id. Never holds input
 //! history. Unknown fields (e.g. keys from older versions) are ignored.
 
 use serde::{Deserialize, Serialize};
@@ -89,34 +89,33 @@ pub struct Settings {
     pub pointer_scale: f64,
     /// Receiver: invert wheel direction.
     pub invert_wheel: bool,
-    /// Receiver: require BLE link-layer encryption (OS pairing) on the
-    /// Standard-HID mode (no Mac software): the Mac main display size in
-    /// points (System Settings › Displays, "looks like" resolution).
+    /// The device's main display size in
+    /// points (on a Mac: System Settings › Displays, "looks like").
     pub mac_width: u32,
     pub mac_height: u32,
     /// Standard-HID mode: absolute (exact return edge) or relative pointer.
     pub pointer_mode: crate::hid::PointerMode,
     /// Standard-HID mode: pointer report period in ms. Keep it at or above
-    /// what the Mac consumes (~60/s): faster sends queue up and lag.
+    /// what a Mac consumes (~60/s): faster sends queue up and lag.
     pub hid_report_interval_ms: f64,
-    /// First paired Mac (kept for older versions; see `hid_hosts`).
+    /// First paired device (kept for older versions; see `hid_hosts`).
     pub hid_host: Option<String>,
-    /// WinRT device ids of all paired Macs, in pairing order.
+    /// WinRT device ids of all paired devices, in pairing order.
     pub hid_hosts: Vec<String>,
-    /// Names the user gave the paired Macs (device id -> name).
+    /// Names the user gave the paired devices (device id -> name).
     pub host_names: std::collections::BTreeMap<String, String>,
-    /// Screen arrangement: top-left corner of each Mac (device id -> [x, y])
-    /// with this PC's screen at (0, 0), in PC pixels. A Mac's size there is
+    /// Screen arrangement: top-left corner of each device (device id -> [x, y])
+    /// with this PC's screen at (0, 0), in PC pixels. A device's size there is
     /// its display size divided by `pointer_scale`.
     pub host_layout: std::collections::BTreeMap<String, [f64; 2]>,
-    /// Units of `host_layout`: 0 = 0.12.0 (PC physical pixels, Mac sized
-    /// by pointer travel), 1 = display units (PC scaled pixels, Mac points).
+    /// Units of `host_layout`: 0 = 0.12.0 (PC physical pixels, device sized
+    /// by pointer travel), 1 = display units (PC scaled pixels, device points).
     pub layout_units: u32,
     /// Per paired computer (device id); missing ones take the defaults
     /// from `mac_width`, `mac_height`, `pointer_scale`, `invert_wheel`,
     /// `modifier_preset` (the values before 0.13).
     pub host_settings: std::collections::BTreeMap<String, HostSettings>,
-    /// Edges between two Macs that the person switched off (device ids).
+    /// Edges between two devices that the person switched off (device ids).
     /// An entry goes away once the two no longer touch, so placing them
     /// side by side again joins them again.
     pub seam_cuts: Vec<[String; 2]>,
@@ -129,7 +128,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// All paired Macs (merges the older single `hid_host`).
+    /// All paired devices (merges the older single `hid_host`).
     pub fn hosts(&self) -> Vec<String> {
         let mut v = self.hid_hosts.clone();
         if let Some(h) = &self.hid_host {
@@ -167,7 +166,7 @@ impl Settings {
     }
 
     /// The arrangement for this PC's screen of `pc_w` x `pc_h` scaled
-    /// pixels. Every screen has its display size. Macs without a saved
+    /// pixels. Every screen has its display size. Devices without a saved
     /// place go beyond `remote_edge`, after the others. All start offline.
     pub fn layout(&self, pc_w: f64, pc_h: f64) -> Layout {
         let mut l = Layout::pc_only(pc_w, pc_h);
@@ -194,7 +193,7 @@ impl Settings {
         l
     }
 
-    /// Switch the edge between Macs `a` and `b` off (`on` = false) or on.
+    /// Switch the edge between devices `a` and `b` off (`on` = false) or on.
     pub fn set_seam(&mut self, a: &str, b: &str, on: bool) {
         self.seam_cuts.retain(|[x, y]| !((x == a && y == b) || (x == b && y == a)));
         if !on && a != b {
@@ -227,7 +226,7 @@ impl Settings {
         self.seam_ranges.retain(|r| l.fitted(&r.a, &r.b, 0.0, 1.0).is_ok());
     }
 
-    /// Convert 0.12.0 places (PC physical pixels, Macs sized display /
+    /// Convert 0.12.0 places (PC physical pixels, devices sized display /
     /// pointer_scale) to display units, keeping what touched touching.
     pub fn migrate_layout(&mut self, pc_phys: (f64, f64), pc: (f64, f64)) {
         if self.layout_units == 0 {
@@ -260,7 +259,7 @@ impl Settings {
         }
     }
 
-    /// Save the places of Macs that had none yet (as `layout` put them).
+    /// Save the places of devices that had none yet (as `layout` put them).
     pub fn fix_layout(&mut self, l: &Layout) {
         for s in &l.screens {
             if let Some(id) = &s.id {
@@ -434,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn layout_places_new_macs_and_keeps_saved_ones() {
+    fn layout_places_new_devices_and_keeps_saved_ones() {
         let mut s = Settings::default();
         s.add_host("a".into());
         s.add_host("b".into());

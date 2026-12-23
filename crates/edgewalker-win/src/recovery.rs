@@ -28,31 +28,31 @@ pub struct Observed {
     /// How long the service has not been advertised, or Windows has not
     /// answered about the adapter.
     pub doubtful_for: Option<Duration>,
-    /// A paired Mac is connected.
-    pub mac_online: bool,
-    /// Waiting for a new Mac: it may be connecting right now.
+    /// A paired device is connected.
+    pub device_online: bool,
+    /// Waiting for a new device: it may be connecting right now.
     pub pairing: bool,
 }
 
-/// "No adapter" answers needed while a Mac is connected; one is enough
+/// "No adapter" answers needed while a device is connected; one is enough
 /// otherwise, so that a quick replug is not missed.
-const MISSING_WITH_MAC: u32 = 2;
+const MISSING_WITH_DEVICE: u32 = 2;
 const DOUBT_HOLD: Duration = Duration::from_secs(5);
 const DOUBT_HOLD_PAIRING: Duration = Duration::from_secs(30);
 
 /// Why the service must be published again, if it must.
 ///
-/// Advertising that stopped is no reason while a Mac is connected: the link
+/// Advertising that stopped is no reason while a device is connected: the link
 /// may work, and publishing again would cut it.
 pub fn service_lost(o: &Observed) -> Option<&'static str> {
-    if o.missing >= if o.mac_online { MISSING_WITH_MAC } else { 1 } {
+    if o.missing >= if o.device_online { MISSING_WITH_DEVICE } else { 1 } {
         return Some("the Bluetooth adapter is gone");
     }
     if o.other_adapter {
         return Some("Windows uses another Bluetooth adapter now");
     }
     let hold = if o.pairing { DOUBT_HOLD_PAIRING } else { DOUBT_HOLD };
-    if !o.mac_online && o.doubtful_for.is_some_and(|t| t >= hold) {
+    if !o.device_online && o.doubtful_for.is_some_and(|t| t >= hold) {
         return Some("it is not advertised any more");
     }
     None
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn a_healthy_service_stays() {
         assert_eq!(service_lost(&Observed::default()), None);
-        assert_eq!(service_lost(&Observed { mac_online: true, ..Default::default() }), None);
+        assert_eq!(service_lost(&Observed { device_online: true, ..Default::default() }), None);
     }
 
     #[test]
@@ -112,22 +112,22 @@ mod tests {
     }
 
     #[test]
-    fn one_missing_answer_does_not_cut_a_connected_mac() {
-        assert_eq!(service_lost(&Observed { missing: 1, mac_online: true, ..Default::default() }), None);
-        assert!(service_lost(&Observed { missing: 2, mac_online: true, ..Default::default() }).is_some());
+    fn one_missing_answer_does_not_cut_a_connected_device() {
+        assert_eq!(service_lost(&Observed { missing: 1, device_online: true, ..Default::default() }), None);
+        assert!(service_lost(&Observed { missing: 2, device_online: true, ..Default::default() }).is_some());
     }
 
     #[test]
     fn another_adapter_loses_the_service() {
-        assert!(service_lost(&Observed { other_adapter: true, mac_online: true, ..Default::default() }).is_some());
+        assert!(service_lost(&Observed { other_adapter: true, device_online: true, ..Default::default() }).is_some());
     }
 
     #[test]
-    fn stopped_advertising_counts_only_when_it_lasts_and_no_mac_is_connected() {
+    fn stopped_advertising_counts_only_when_it_lasts_and_no_device_is_connected() {
         let ms = Duration::from_millis;
         assert_eq!(service_lost(&Observed { doubtful_for: Some(DOUBT_HOLD - ms(1)), ..Default::default() }), None);
         assert!(service_lost(&Observed { doubtful_for: Some(DOUBT_HOLD), ..Default::default() }).is_some());
-        assert_eq!(service_lost(&Observed { doubtful_for: LONG, mac_online: true, ..Default::default() }), None);
+        assert_eq!(service_lost(&Observed { doubtful_for: LONG, device_online: true, ..Default::default() }), None);
     }
 
     #[test]

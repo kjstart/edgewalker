@@ -43,7 +43,7 @@ impl Rect {
 
 #[derive(Debug, Clone)]
 pub struct RouterConfig {
-    /// Where the Macs are, relative to this PC (screen 0).
+    /// Where the devices are, relative to this PC (screen 0).
     pub layout: Layout,
     pub switch_hotkey: Chord,
     pub panic_hotkey: Chord,
@@ -87,10 +87,10 @@ pub enum Input {
     /// Link (re)established / receiver status changed.
     RemoteStatus { accepting: bool },
     LinkDown,
-    /// The pointer left the active Mac through `edge` (the Mac's edge) at
+    /// The pointer left the active device through `edge` (the device's edge) at
     /// `pos` (fraction along it).
     RemoteReturned { edge: Edge, pos: u16 },
-    /// A Mac (layout screen index) connected or disconnected.
+    /// A device (layout screen index) connected or disconnected.
     ScreenOnline { screen: u8, online: bool },
     SetEnabled(bool),
     /// Same as the switch hotkey (e.g. from a tray menu).
@@ -110,7 +110,7 @@ pub enum Action {
     /// Local is back: show the cursor at (x, y).
     ShowCursorAt { x: i32, y: i32 },
     TargetChanged { target: Target, reason: Reason },
-    /// The pointer moved from one Mac to another (layout screen index).
+    /// The pointer moved from one device to another (layout screen index).
     ScreenChanged { screen: usize },
 }
 
@@ -158,9 +158,9 @@ pub struct Router {
     disarm_until_ms: u64,
     /// PC edge the pointer last came back through (re-arm distance).
     rearm_edge: Edge,
-    /// Layout index of the Mac that has the input (when remote).
+    /// Layout index of the device that has the input (when remote).
     remote_screen: usize,
-    /// Mac the switch hotkey goes to.
+    /// Device the switch hotkey goes to.
     last_remote: usize,
     /// After a warp, moves already queued by the OS still carry positions
     /// relative to the old cursor spot. Swallow moves until one lands near
@@ -206,7 +206,7 @@ impl Router {
     pub fn config(&self) -> &RouterConfig {
         &self.cfg
     }
-    /// Layout index of the Mac that has the input, if any.
+    /// Layout index of the device that has the input, if any.
     pub fn remote_screen(&self) -> Option<usize> {
         (self.target == Target::Remote).then_some(self.remote_screen)
     }
@@ -234,7 +234,7 @@ impl Router {
         self.enabled && self.accepting == Some(true) && self.target == Target::Local
     }
 
-    /// Mac for the switch hotkey: the last one used, else the first online.
+    /// Device for the switch hotkey: the last one used, else the first online.
     fn hotkey_screen(&self) -> Option<usize> {
         let l = &self.cfg.layout;
         if self.last_remote != PC && l.online(self.last_remote) {
@@ -511,8 +511,8 @@ impl Router {
         }
     }
 
-    /// The active Mac reported the pointer leaving through `edge`: go to
-    /// whatever shares that edge (the PC or another Mac).
+    /// The active device reported the pointer leaving through `edge`: go to
+    /// whatever shares that edge (the PC or another device).
     fn on_remote_exit(&mut self, edge: Edge, pos: u16, now_ms: u64, d: &mut Decision) {
         let cur = self.remote_screen;
         let Some(a) = self.cfg.layout.screens.get(cur).map(|s| s.rect) else {
@@ -522,7 +522,7 @@ impl Router {
         match self.cfg.layout.neighbor(cur, edge, a.along(edge, pos)) {
             Some((PC, pc_edge, f)) => self.go_local(Some((pc_edge, f)), Reason::RemoteReturned, now_ms, d),
             Some((j, entry, f)) if self.cfg.layout.online(j) => {
-                // Mac to Mac: the old Mac released everything when it reported
+                // Device to device: the old device released everything when it reported
                 // the exit; keys still physically held are not carried over.
                 self.orphan_remote();
                 d.actions.push(Action::Send(Msg::Enter { screen: j as u8, edge: entry, pos: f, warp: true }));
@@ -530,7 +530,7 @@ impl Router {
                 self.last_remote = j;
                 d.actions.push(Action::ScreenChanged { screen: j });
             }
-            // Nothing (online) there: stay, put the pointer back on this Mac.
+            // Nothing (online) there: stay, put the pointer back on this device.
             _ => d.actions.push(Action::Send(Msg::Enter { screen: cur as u8, edge, pos, warp: true })),
         }
     }
@@ -835,9 +835,9 @@ mod tests {
         assert!(r.keys.is_empty() && r.buttons.is_empty());
     }
 
-    /// PC 1920x1080; Mac A to the right (top-aligned, 1440x900); Mac B right
-    /// of A; Mac C above the PC's right half.
-    fn three_macs() -> Router {
+    /// PC 1920x1080; device A to the right (top-aligned, 1440x900); device B right
+    /// of A; device C above the PC's right half.
+    fn three_devices() -> Router {
         use crate::layout::{LRect, Layout, Screen};
         let mut l = Layout::pc_only(1920.0, 1080.0);
         for (id, x, y) in [("a", 1920.0, 0.0), ("b", 3360.0, 0.0), ("c", 960.0, -900.0)] {
@@ -849,13 +849,13 @@ mod tests {
     }
 
     #[test]
-    fn arrangement_picks_the_mac_at_that_edge() {
-        let mut r = three_macs();
-        // right edge below Mac A's bottom (y > 900): nothing there
+    fn arrangement_picks_the_device_at_that_edge() {
+        let mut r = three_devices();
+        // right edge below device A's bottom (y > 900): nothing there
         r.handle(Input::MouseMove { x: 1000, y: 1000 }, 1000);
         r.handle(Input::MouseMove { x: 1919, y: 1000 }, 1000);
         assert_eq!(r.target(), Target::Local);
-        // right edge at y=450 -> Mac A, left edge, halfway down
+        // right edge at y=450 -> device A, left edge, halfway down
         r.handle(Input::MouseMove { x: 1000, y: 450 }, 1000);
         let d = r.handle(Input::MouseMove { x: 1919, y: 450 }, 1000);
         assert_eq!(r.remote_screen(), Some(1));
@@ -876,13 +876,13 @@ mod tests {
         assert!(d.actions.iter().any(|a| matches!(a, Action::ShowCursorAt { x: 1917, y } if (*y - 450).abs() <= 1)));
     }
 
-    /// The router (PC side) and the receiver model (Mac side) keep to a
-    /// shortened crossing, PC to Mac and Mac to Mac.
+    /// The router (PC side) and the receiver model (device side) keep to a
+    /// shortened crossing, PC to device and device to device.
     #[test]
     fn shortened_crossings_both_ways() {
         use crate::layout::{SeamRange, PC_ID};
         use crate::receiver::{Bounds, Receiver, ReceiverConfig};
-        let mut r = three_macs();
+        let mut r = three_devices();
         let seam = |a: &str, b: &str, lo, hi| SeamRange { a: a.into(), b: b.into(), lo, hi };
         // PC-A: top third of the shared 900; A-B: its lower half
         r.cfg.layout.set_ranges(&[seam(PC_ID, "a", 0.0, 1.0 / 3.0), seam("a", "b", 0.5, 1.0)]);
@@ -894,7 +894,7 @@ mod tests {
         assert!(!r.handle(Input::MouseMove { x: 1919, y: 302 }, 1001).swallow);
         assert!(r.handle(Input::MouseMove { x: 1919, y: 299 }, 1002).swallow);
         assert_eq!(r.remote_screen(), Some(1));
-        // Mac side: the model on A with the exits of the same layout
+        // Device side: the model on A with the exits of the same layout
         let mut m = Receiver::new(ReceiverConfig::default(), Bounds { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 });
         m.set_accepting(true);
         let exits = r.layout().exits(1, |_| true);
@@ -921,9 +921,9 @@ mod tests {
     }
 
     #[test]
-    fn arrangement_top_half_and_offline_macs() {
-        let mut r = three_macs();
-        // top edge, left half: nothing; right half: Mac C
+    fn arrangement_top_half_and_offline_devices() {
+        let mut r = three_devices();
+        // top edge, left half: nothing; right half: device C
         r.handle(Input::MouseMove { x: 500, y: 300 }, 1000);
         r.handle(Input::MouseMove { x: 500, y: 0 }, 1000);
         assert_eq!(r.target(), Target::Local);
@@ -933,12 +933,12 @@ mod tests {
         // C back down at its middle (x = 960 + 720) -> PC top edge at x=1680
         let d = r.handle(Input::RemoteReturned { edge: Edge::Bottom, pos: 32768 }, 1100);
         assert!(d.actions.iter().any(|a| matches!(a, Action::ShowCursorAt { x, y: 2 } if (*x - 1680).abs() <= 1)));
-        // Mac A offline: the right edge does nothing
+        // Device A offline: the right edge does nothing
         r.handle(Input::ScreenOnline { screen: 1, online: false }, 2000);
         r.handle(Input::MouseMove { x: 1000, y: 450 }, 3000);
         r.handle(Input::MouseMove { x: 1919, y: 450 }, 3000);
         assert_eq!(r.target(), Target::Local);
-        // the hotkey goes to the last Mac used (C), and C dropping returns local
+        // the hotkey goes to the last device used (C), and C dropping returns local
         let d = r.handle(Input::Toggle, 3100);
         assert!(matches!(sent(&d)[..], [Msg::Enter { screen: 3, warp: false, .. }]));
         r.handle(Input::ScreenOnline { screen: 3, online: false }, 3200);

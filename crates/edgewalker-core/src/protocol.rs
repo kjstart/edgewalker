@@ -1,5 +1,5 @@
 //! Messages between the router (Windows side) and the receiver model of the
-//! Mac screen. In-process only: nothing here is serialized or sent over the
+//! device screen. In-process only: nothing here is serialized or sent over the
 //! air; `core::hid` turns the receiver's output into HID reports.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -39,7 +39,7 @@ pub enum Msg {
     /// faces the controller (also the return edge). If `warp`, the pointer is
     /// placed at `pos` (0..=65535) along that edge; otherwise (hotkey switch)
     /// the receiver keeps its current pointer position. `screen` = index of
-    /// the Mac in the layout (`layout::Layout::screens`).
+    /// the device in the layout (`layout::Layout::screens`).
     Enter { screen: u8, edge: Edge, pos: u16, warp: bool },
     /// Input routing leaves the receiver: release everything, stop injecting.
     Leave,

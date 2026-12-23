@@ -1,13 +1,13 @@
 # Edgewalker — Architecture
 
-The PC is a Bluetooth LE HID-over-GATT peripheral. The Mac pairs with it like any Bluetooth keyboard and mouse; nothing is installed on the Mac.
+The PC is a Bluetooth LE HID-over-GATT peripheral. The device pairs with it like any Bluetooth keyboard and mouse; nothing is installed on the device.
 
 ## Components
 
 `edgewalker-core`: no platform code, unit-tested.
 
-- `router`: decides whether input stays on the PC or goes to a Mac; edge switching, hotkeys.
-- `receiver`: model of the Mac screen; tracks the pointer and detects the return edge.
+- `router`: decides whether input stays on the PC or goes to a device; edge switching, hotkeys.
+- `receiver`: model of the device screen; tracks the pointer and detects the return edge.
 - `protocol`: in-process messages between the two.
 - `layout`: screen arrangement. `hid`: report map and reports. `keymap`: key codes. `config`: settings.
 
@@ -16,22 +16,22 @@ The PC is a Bluetooth LE HID-over-GATT peripheral. The Mac pairs with it like an
 - `app`: keyboard and mouse hooks, cursor, tray. `ui`: WebView2 window (`ui/index.html`, compiled in, no network).
 - `hogp`: GATT server and pacing, on its own thread. `recovery`: when to publish the service again.
 - `link`: events from the HID thread. `i18n`: languages. `config`, `logfile`: files in `%APPDATA%\Edgewalker`.
-- `selftest`: runs the hooks against a simulated Mac. It moves the real cursor.
+- `selftest`: runs the hooks against a simulated device. It moves the real cursor.
 
 ## Data path
 
-Hook → `Router` → HID thread → `Receiver` (Mac screen model) → `HidState` (report) → GATT notification → Mac.
+Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidState` (report) → GATT notification → device.
 
-- Pointer positions are absolute, so the model stays exact while only the PC moves the Mac's pointer. When the model reaches an exit edge, the router moves the pointer to the PC or the next Mac.
+- Pointer positions are absolute, so the model stays exact while only the PC moves the device's pointer. When the model reaches an exit edge, the router moves the pointer to the PC or the next device.
 - The default `absolute_only` report map has no relative mouse: macOS ignores buttons in absolute reports when there is one.
-- The link is encrypted and bonded. Only paired Macs are served, and only the one with the pointer gets reports.
-- While a Mac has the pointer, the Windows cursor is parked and hidden. A held button blocks crossing. Held keys are released on the old computer when switching.
+- The link is encrypted and bonded. Only paired devices are served, and only the one with the pointer gets reports.
+- While a device has the pointer, the Windows cursor is parked and hidden. A held button blocks crossing. Held keys are released on the old computer when switching.
 
 ## Screen layout
 
-- The PC and each Mac are rectangles in one plane. Two screens connect where their edges touch and overlap.
-- A crossing between two Macs can be switched off (`seam_cuts`); any crossing can be shortened (`seam_ranges`). Both are dropped when the screens no longer touch.
-- Router and Mac model both use `Layout::crossing`, so they agree on where the pointer may leave.
+- The PC and each device are rectangles in one plane. Two screens connect where their edges touch and overlap.
+- A crossing between two devices can be switched off (`seam_cuts`); any crossing can be shortened (`seam_ranges`). Both are dropped when the screens no longer touch.
+- Router and device model both use `Layout::crossing`, so they agree on where the pointer may leave.
 
 ## Pacing and watchdog
 
@@ -44,7 +44,7 @@ Hook → `Router` → HID thread → `Receiver` (Mac screen model) → `HidState
 
 ## Recovery
 
-- Mac disconnects, session locks or PC sleeps: input returns to the PC and held keys are released.
+- Device disconnects, session locks or PC sleeps: input returns to the PC and held keys are released.
 - Adapter unplugged or missing at start: the service is published again when an adapter is there, with retries after 1 to 10 s. The app never resets the adapter: that made things worse.
 - Windows removes a hook: input returns to the PC and the hooks are installed again.
 - The window's browser process exits: the window is made again, or only closed if that happens twice within 30 s.

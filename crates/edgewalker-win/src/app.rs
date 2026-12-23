@@ -47,7 +47,7 @@ const ID_EDGE_TOP: usize = 112;
 const ID_EDGE_BOTTOM: usize = 113;
 const ID_SWAP: usize = 120;
 const ID_SETTINGS: usize = 130;
-/// Mac pointer speed presets (standard HID mode): ID_SPEED + index.
+/// Device pointer speed presets (standard HID mode): ID_SPEED + index.
 const ID_SPEED: usize = 140;
 const SPEEDS: [f64; 10] = [0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 1.0];
 /// Pointer report period presets (ms), standard HID mode: ID_INTERVAL + index.
@@ -72,7 +72,7 @@ struct WinApp {
     link_out: Sender<Msg>,
     remote_accepting: bool,
     link_info: Option<LinkInfo>,
-    /// Paired Macs as the HID thread last reported them.
+    /// Paired devices as the HID thread last reported them.
     hosts: Vec<crate::link::HostState>,
     last_status: String,
     t0: Instant,
@@ -534,14 +534,14 @@ fn show_menu() {
     }
 }
 
-fn forget_mac() {
+fn forget_devices() {
     crate::hogp::PAIRING.store(false, Ordering::SeqCst);
     crate::hogp::FORGET.store(true, Ordering::SeqCst);
     with_app(|a| {
         a.settings.forget_hosts();
         save_settings(a);
     });
-    log("paired Macs forgotten");
+    log("paired devices forgotten");
     update_tray();
 }
 
@@ -549,10 +549,10 @@ fn start_pairing_cmd() {
     start_pairing();
 }
 
-/// Open the pairing window and explain what to do on the Mac.
+/// Open the pairing window and explain what to do on the device.
 fn start_pairing() {
     crate::hogp::PAIRING.store(true, Ordering::SeqCst);
-    log("pairing: waiting for a Mac to connect");
+    log("pairing: waiting for a device to connect");
     update_tray();
     if open_ui_ok(Some("pairing")) {
         return;
@@ -801,7 +801,7 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             rebuild_router();
         }
         ("seam", _) => {
-            // Switch the edge between two touching Macs off or on:
+            // Switch the edge between two touching devices off or on:
             // `{cmd: "seam", value: {a, b, on}}` (device ids, never this PC).
             let v = value.and_then(|v| Some((v.get("a")?.as_str()?.to_string(), v.get("b")?.as_str()?.to_string(), v.get("on")?.as_bool()?)));
             let Some((x, y, on)) = v else { return };
@@ -816,7 +816,7 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
                     return false;
                 }
                 a.settings.set_seam(&x, &y, on);
-                log(&format!("edge between two Macs switched {}", if on { "on" } else { "off" }));
+                log(&format!("edge between two devices switched {}", if on { "on" } else { "off" }));
                 true
             });
             if ok == Some(true) {
@@ -855,7 +855,7 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             });
         }
         ("forget", _) => {
-            forget_mac();
+            forget_devices();
         }
         ("stopPairing", _) => {
             crate::hogp::PAIRING.store(false, Ordering::SeqCst);
@@ -992,8 +992,8 @@ fn on_host_setting(key: &str, value: Option<&serde_json::Value>) {
     }
 }
 
-/// A router for the current settings and screen: Macs without a place get
-/// one (saved in `settings`), connected Macs are marked online, and the HID
+/// A router for the current settings and screen: devices without a place get
+/// one (saved in `settings`), connected devices are marked online, and the HID
 /// thread gets the same arrangement.
 fn make_router(settings: &mut Settings, hosts: &[crate::link::HostState]) -> Result<Router, String> {
     let sr = screen_rect();
@@ -1011,7 +1011,7 @@ fn make_router(settings: &mut Settings, hosts: &[crate::link::HostState]) -> Res
     }
     let unreachable = cfg.layout.unreachable();
     if !unreachable.is_empty() {
-        log(format!("arrangement: {} Mac(s) touch no other screen and cannot be reached by the pointer", unreachable.len()));
+        log(format!("arrangement: {} device(s) touch no other screen and cannot be reached by the pointer", unreachable.len()));
     }
     crate::hogp::set_layout(cfg.layout.clone());
     let mut r = Router::new(cfg, sr);
@@ -1066,7 +1066,7 @@ fn on_command(id: usize) {
         ID_FORGET => {
             let r = message_box(i18n::text().forget_ask, "Edgewalker", MB_YESNO | MB_ICONQUESTION);
             if r == IDYES {
-                forget_mac();
+                forget_devices();
             }
         }
         ID_PAIR => start_pairing(),
@@ -1106,7 +1106,7 @@ fn on_command(id: usize) {
 fn on_link_event(ev: LinkEvent) {
     match ev {
         LinkEvent::Up { info } => {
-            log(format!("Mac connected: {:?} conn_interval={:?} ms", info.name, info.conn_interval_ms));
+            log(format!("device connected: {:?} conn_interval={:?} ms", info.name, info.conn_interval_ms));
             with_app(|a| {
                 a.link_info = Some(info);
                 a.remote_accepting = false;
@@ -1114,7 +1114,7 @@ fn on_link_event(ev: LinkEvent) {
         }
         LinkEvent::Msg(Msg::Status { accepting, width, height }) => {
             with_app(|a| a.remote_accepting = accepting);
-            log(format!("Mac model: accepting={accepting} screen={width}x{height} pt"));
+            log(format!("device model: accepting={accepting} screen={width}x{height} pt"));
             route(Input::RemoteStatus { accepting }, false);
         }
         LinkEvent::Msg(Msg::Returned { edge, pos }) => {
@@ -1130,7 +1130,7 @@ fn on_link_event(ev: LinkEvent) {
             rebuild_router();
             match r {
                 Some(Ok(())) => {
-                    log("Mac paired and remembered");
+                    log("device paired and remembered");
                     // Ask for a name right away (the window shows a dialog).
                     if open_ui_ok(Some("pairing")) {
                         crate::ui::ask_name(&id_for_name);
@@ -1138,8 +1138,8 @@ fn on_link_event(ev: LinkEvent) {
                         notify(i18n::text().paired_title, i18n::text().paired_body);
                     }
                 }
-                Some(Err(e)) => log(format!("saving the paired Mac FAILED: {e}")),
-                None => log("saving the paired Mac FAILED: app state unavailable"),
+                Some(Err(e)) => log(format!("saving the paired device FAILED: {e}")),
+                None => log("saving the paired device FAILED: app state unavailable"),
             }
         }
         LinkEvent::Hosts(h) => {
@@ -1239,7 +1239,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 }
 
 /// Detect a silently removed hook (Windows drops hooks that time out): if we
-/// think the Mac is in control but the real cursor wandered off the park
+/// think the device is in control but the real cursor wandered off the park
 /// point, recover local input and reinstall the hooks.
 /// Apply pointer_scale / hid_report_interval_ms edited in the settings file
 /// while running (checked from the watchdog timer, by modification time).
@@ -1322,7 +1322,7 @@ unsafe extern "system" fn ctrl_handler(_t: u32) -> windows::core::BOOL {
     std::process::exit(0);
 }
 
-/// `edgewalker hid [--pair]`: standard Bluetooth HID mode, nothing runs on the Mac.
+/// `edgewalker hid [--pair]`: standard Bluetooth HID mode, nothing runs on the device.
 pub fn run_hid(args: &[String]) -> Result<(), String> {
     run_backend(args, None)
 }
@@ -1375,7 +1375,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
     settings.save(&path)?;
     log(format!("Edgewalker {} — settings {}", edgewalker_core::APP_VERSION, path.display()));
     log(format!(
-        "Mac position: {:?} · switch hotkey {} · emergency local hotkey {} · modifiers {:?}",
+        "device position: {:?} · switch hotkey {} · emergency local hotkey {} · modifiers {:?}",
         settings.remote_edge, settings.switch_hotkey, settings.panic_hotkey, settings.modifier_preset
     ));
 
@@ -1385,7 +1385,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             let _ = PostMessageW(Some(HWND(HWND_MAIN.load(Ordering::Relaxed) as *mut _)), WM_APP_LINK, WPARAM(0), LPARAM(0));
         }
     };
-    // A --pointer-mode override is remembered: the Mac caches the report
+    // A --pointer-mode override is remembered: a Mac caches the report
     // map, so the next start must publish the same layout.
     if let Some(m) = pointer_mode_override {
         if settings.pointer_mode != m {
@@ -1396,7 +1396,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
     let (link, driver) = match selftest {
         Some((counter, driver)) => (crate::link::spawn_simulated(post, counter), Some(driver)),
         None => {
-            // First run (no Mac yet) or --pair: open the pairing window and
+            // First run (no device yet) or --pair: open the pairing window and
             // show the guide once the tray exists.
             if settings.hosts().is_empty() {
                 pair = true;
@@ -1405,8 +1405,8 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             (
                 crate::hogp::spawn(
                     crate::hogp::HogpParams {
-                        mac_width: settings.mac_width,
-                        mac_height: settings.mac_height,
+                        screen_width: settings.mac_width,
+                        screen_height: settings.mac_height,
                         pointer_scale: settings.pointer_scale,
                         pointer_mode: settings.pointer_mode,
                         report_interval_ms: settings.hid_report_interval_ms,
@@ -1482,7 +1482,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
         }
     }
 
-    // Shutdown: leave the Mac clean, restore everything locally.
+    // Shutdown: leave the device clean, restore everything locally.
     route(Input::ForceLocal, false);
     std::thread::sleep(Duration::from_millis(100));
     link.stop.store(true, Ordering::Relaxed);

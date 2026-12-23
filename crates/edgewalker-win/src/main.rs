@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! Edgewalker for Windows (a tray app; diagnostics subcommands print to
-//! the terminal they are started from): presents this PC to a Mac as a standard
+//! the terminal they are started from): presents this PC to a device as a standard
 //! Bluetooth LE keyboard + mouse (HID over GATT) and shares its input.
 
 #[cfg(windows)]
