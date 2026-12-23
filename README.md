@@ -2,7 +2,7 @@
 
 **English** · [中文](#中文)
 
-Share the keyboard and mouse of a Windows PC with a Mac over Bluetooth.
+Share the keyboard and mouse of a Windows PC over Bluetooth with most devices that accept a Bluetooth keyboard and mouse.
 
 The PC presents itself as an ordinary Bluetooth keyboard and mouse, so **nothing is installed on the other device**. Push the pointer past the edge of the screen to control it; push it back to return.
 
@@ -32,7 +32,7 @@ After that it connects by itself whenever Edgewalker runs.
 
 ## Other devices
 
-Edgewalker is made for and tested with Macs. Anything that accepts a Bluetooth keyboard and mouse can be paired the same way.
+Tested with Macs and an iPhone. Other devices that accept a Bluetooth keyboard and mouse can be paired the same way.
 
 An iPhone works: typing as it is, and the pointer once *AssistiveTouch* is on (Settings › Accessibility › Touch). Set its display size in points on the Pointer page. While the PC is connected, the iPhone does not show its on-screen keyboard.
 
@@ -94,7 +94,7 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 
 [English](#edgewalker) · **中文**
 
-通过蓝牙，让 Mac 共用 Windows 电脑的键盘和鼠标。
+通过蓝牙，让大部分支持蓝牙键鼠的设备共用 Windows 电脑的键盘和鼠标。
 
 这台电脑对外就是一个普通的蓝牙键盘和鼠标，所以**对方设备上不用安装任何东西**。把指针推出屏幕边缘就能控制对方，推回来就回到这台电脑。
 
@@ -124,7 +124,7 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 
 ## 其他设备
 
-Edgewalker 是为 Mac 做的，也只在 Mac 上完整测试过。凡是能连接蓝牙键盘和鼠标的设备，都可以用同样的方法配对。
+在 Mac 和 iPhone 上测试过。其他支持蓝牙键鼠的设备，可以用同样的方法配对。
 
 iPhone 可以用：打字直接可用；打开“辅助触控”（设置 › 辅助功能 › 触控）后指针也可用。在“指针”页按点数填它的屏幕尺寸。这台电脑连着的时候，iPhone 不会弹出屏幕键盘。
 
