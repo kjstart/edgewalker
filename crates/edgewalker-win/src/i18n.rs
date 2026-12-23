@@ -174,7 +174,7 @@ static EN: Text = Text {
         • Do NOT use the entry with a monitor icon (that pairs this PC as an audio device).\n   \
         • Entries showing Disconnect are not this one.\n\
         3. If Keyboard Setup Assistant opens, close it.\n\n\
-        A notification appears here when the device is paired. Keep this window or not — pairing stays on until a device connects.",
+        A notification appears here when the device is paired. Keep this window or not — pairing stays on for two minutes or until a device connects.",
     forget_ask: "Forget all paired devices?\n\nThis PC stops sending them keyboard and mouse input and removes them from Windows Bluetooth devices. Also remove this PC in the Bluetooth settings of each device (on a Mac: System Settings › Bluetooth › (i) › Forget This Device).",
     about_title: "About Edgewalker",
     about_body: "Edgewalker {version}\n\nShare this PC's keyboard and mouse with another device over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{site}\n\nOpen the website?",
@@ -213,7 +213,7 @@ static ZH: Text = Text {
         • 不要选带显示器图标的那一项，它会把这台电脑配对成音频设备。\n   \
         • 显示“断开连接”的项目也不是。\n\
         3. 如果弹出“键盘设置助理”，请关闭它。\n\n\
-        配对成功后，这里会显示通知。可以关闭此窗口，配对会一直等到有设备连接为止。",
+        配对成功后，这里会显示通知。可以关闭此窗口，配对会等待两分钟，或到有设备连接为止。",
     forget_ask: "要移除所有已配对的设备吗？\n\n这台电脑将不再向它们发送键盘和鼠标输入，并把它们从 Windows 的蓝牙设备中删除。还需要在每台设备的蓝牙设置中移除这台电脑（Mac 上：系统设置 › 蓝牙 › (i) › 忽略此设备）。",
     about_title: "关于 Edgewalker",
     about_body: "Edgewalker {version}\n\n通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。\n\n© 2026 Alvin Liu。以 MIT 许可证发布。\n{site}\n\n要打开网站吗？",

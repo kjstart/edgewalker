@@ -37,6 +37,8 @@ pub fn hlog(s: &str) {
 
 /// Pairing window: while set, the first host that subscribes is remembered.
 pub static PAIRING: AtomicBool = AtomicBool::new(false);
+/// Pairing switches itself off after this long without a new device.
+const PAIRING_TIME: Duration = Duration::from_secs(120);
 /// Set by the tray to drop the paired device now (the link thread clears it).
 pub static FORGET: AtomicBool = AtomicBool::new(false);
 /// Requests from the UI about paired devices.
@@ -1329,6 +1331,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let mut last_online: Vec<String> = Vec::new();
     let mut last_snapshot: Vec<(bool, bool)> = vec![(true, true)]; // forces the first report
     let mut last_pair_check = Instant::now();
+    let mut pairing_since: Option<Instant> = None;
     let params_changed = Arc::new(AtomicBool::new(false));
     let mut watch = LinkWatch { devs: Default::default(), failed: Default::default(), params_changed: params_changed.clone() };
     // Experiment of 0.14.4: ask each device for ThroughputOptimized parameters
@@ -1486,6 +1489,14 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
         if PAIRING.load(Ordering::SeqCst) && last_pair_check.elapsed() >= Duration::from_secs(1) {
             last_pair_check = Instant::now();
             dirty.store(true, Ordering::SeqCst);
+        }
+        // Pairing needs the normal advertisement: not for longer than this.
+        if !PAIRING.load(Ordering::SeqCst) {
+            pairing_since = None;
+        } else if pairing_since.get_or_insert_with(Instant::now).elapsed() >= PAIRING_TIME {
+            PAIRING.store(false, Ordering::SeqCst);
+            pairing_since = None;
+            log(format!("pairing switched off: no device paired in {} s", PAIRING_TIME.as_secs()));
         }
         let cmds: Vec<HostCmd> = HOST_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for cmd in cmds {
