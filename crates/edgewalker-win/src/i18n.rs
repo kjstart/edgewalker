@@ -64,7 +64,7 @@ pub fn text() -> &'static Text {
 pub struct Text {
     // tray tooltip and the status line of its menu
     pub on_pc: &'static str,
-    pub on_mac: &'static str,
+    pub on_device: &'static str,
     pub paused: &'static str,
     pub link_waiting: &'static str,
     pub link_not_ready: &'static str,
@@ -84,6 +84,8 @@ pub struct Text {
     pub paired_body: &'static str,
     // message boxes
     pub this_pc: &'static str,
+    /// name of a paired device whose real name is not known
+    pub device: &'static str,
     pub pair_title: &'static str,
     /// `{name}`: this PC's name
     pub pair_steps: &'static str,
@@ -101,34 +103,35 @@ pub struct Text {
 
 static EN: Text = Text {
     on_pc: "Controlling this PC",
-    on_mac: "Controlling Mac",
+    on_device: "Controlling the device",
     paused: " (paused)",
-    link_waiting: "waiting for the Mac to connect…",
+    link_waiting: "waiting for a device to connect…",
     link_not_ready: "connected — not ready",
     link_connected: "connected",
     open: "Open Edgewalker",
     share: "Share keyboard and mouse",
     switch_now: "Switch now",
     pairing: "Pairing…",
-    pair_first: "Pair a Mac…",
-    pair_another: "Pair another Mac…",
-    forget: "Forget paired Macs…",
+    pair_first: "Pair a device…",
+    pair_another: "Pair another device…",
+    forget: "Forget paired devices…",
     about: "About",
     quit: "Quit",
-    paired_title: "Mac paired",
-    paired_body: "Move the pointer past the screen edge to control the Mac.",
+    paired_title: "Device paired",
+    paired_body: "Move the pointer past the screen edge to control the device.",
     this_pc: "this PC",
-    pair_title: "Edgewalker — pair a Mac",
-    pair_steps: "Pair your Mac with this PC\n\n\
-        1. On the Mac open System Settings › Bluetooth.\n\
+    device: "Device",
+    pair_title: "Edgewalker — pair a device",
+    pair_steps: "Pair a device with this PC (steps shown for a Mac)\n\n\
+        1. On the device open System Settings › Bluetooth.\n\
         2. Under Nearby Devices find \"{name}\" with a Bluetooth icon and a Connect button, and click Connect.\n   \
         • Do NOT use the entry with a monitor icon (that pairs this PC as an audio device).\n   \
         • Entries showing Disconnect are not this one.\n\
-        3. If the Mac opens Keyboard Setup Assistant, close it.\n\n\
-        A notification appears here when the Mac is paired. Keep this window or not — pairing stays on until a Mac connects.",
-    forget_ask: "Forget the paired Mac?\n\nThis PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. Also remove this PC on the Mac: System Settings › Bluetooth › (i) › Forget This Device.",
+        3. If Keyboard Setup Assistant opens, close it.\n\n\
+        A notification appears here when the device is paired. Keep this window or not — pairing stays on until a device connects.",
+    forget_ask: "Forget all paired devices?\n\nThis PC stops sending them keyboard and mouse input and removes them from Windows Bluetooth devices. Also remove this PC in the Bluetooth settings of each device (on a Mac: System Settings › Bluetooth › (i) › Forget This Device).",
     about_title: "About Edgewalker",
-    about_body: "Edgewalker {version}\n\nShare this PC's keyboard and mouse with a Mac over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{site}\n\nOpen the website?",
+    about_body: "Edgewalker {version}\n\nShare this PC's keyboard and mouse with another device over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{site}\n\nOpen the website?",
     already_running: "Edgewalker is already running. Use its icon in the notification area.",
     start_failed: "Edgewalker could not start:\n\n{error}\n\nIs Bluetooth on?",
     hotkeys_same: "The two shortcuts must be different.",
@@ -137,34 +140,35 @@ static EN: Text = Text {
 
 static ZH: Text = Text {
     on_pc: "正在控制这台电脑",
-    on_mac: "正在控制 Mac",
+    on_device: "正在控制设备",
     paused: "（已暂停）",
-    link_waiting: "正在等待 Mac 连接…",
+    link_waiting: "正在等待设备连接…",
     link_not_ready: "已连接，尚未就绪",
     link_connected: "已连接",
     open: "打开 Edgewalker",
     share: "共享键盘和鼠标",
     switch_now: "立即切换",
     pairing: "正在配对…",
-    pair_first: "配对 Mac…",
-    pair_another: "配对另一台 Mac…",
-    forget: "移除已配对的 Mac…",
+    pair_first: "配对设备…",
+    pair_another: "配对另一台设备…",
+    forget: "移除已配对的设备…",
     about: "关于",
     quit: "退出",
-    paired_title: "Mac 已配对",
-    paired_body: "把指针移出屏幕边缘，即可控制 Mac。",
+    paired_title: "设备已配对",
+    paired_body: "把指针移出屏幕边缘，即可控制设备。",
     this_pc: "这台电脑",
-    pair_title: "Edgewalker — 配对 Mac",
-    pair_steps: "将 Mac 与这台电脑配对\n\n\
-        1. 在 Mac 上打开系统设置 › 蓝牙。\n\
+    device: "设备",
+    pair_title: "Edgewalker — 配对设备",
+    pair_steps: "将设备与这台电脑配对（以 Mac 为例）\n\n\
+        1. 在设备上打开系统设置 › 蓝牙。\n\
         2. 在“附近的设备”中找到带蓝牙图标和“连接”按钮的“{name}”，点按“连接”。\n   \
         • 不要选带显示器图标的那一项，它会把这台电脑配对成音频设备。\n   \
         • 显示“断开连接”的项目也不是。\n\
-        3. 如果 Mac 弹出“键盘设置助理”，请关闭它。\n\n\
-        配对成功后，这里会显示通知。可以关闭此窗口，配对会一直等到有 Mac 连接为止。",
-    forget_ask: "要移除已配对的 Mac 吗？\n\n这台电脑将不再向它发送键盘和鼠标输入，并把它从 Windows 的蓝牙设备中删除。还需要在 Mac 上移除这台电脑：系统设置 › 蓝牙 › (i) › 忽略此设备。",
+        3. 如果弹出“键盘设置助理”，请关闭它。\n\n\
+        配对成功后，这里会显示通知。可以关闭此窗口，配对会一直等到有设备连接为止。",
+    forget_ask: "要移除所有已配对的设备吗？\n\n这台电脑将不再向它们发送键盘和鼠标输入，并把它们从 Windows 的蓝牙设备中删除。还需要在每台设备的蓝牙设置中移除这台电脑（Mac 上：系统设置 › 蓝牙 › (i) › 忽略此设备）。",
     about_title: "关于 Edgewalker",
-    about_body: "Edgewalker {version}\n\n通过蓝牙让 Mac 共用这台电脑的键盘和鼠标。\n\n© 2026 Alvin Liu。以 MIT 许可证发布。\n{site}\n\n要打开网站吗？",
+    about_body: "Edgewalker {version}\n\n通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。\n\n© 2026 Alvin Liu。以 MIT 许可证发布。\n{site}\n\n要打开网站吗？",
     already_running: "Edgewalker 已在运行，请使用通知区域中的图标。",
     start_failed: "Edgewalker 无法启动：\n\n{error}\n\n蓝牙打开了吗？",
     hotkeys_same: "两个快捷键不能相同。",

@@ -275,7 +275,7 @@
   <section id="pointer" hidden>
     <h1 data-i18n="pointer"></h1>
     <p class="lede" data-i18n="pointerLede"></p>
-    <div class="picker" id="pickPointer" data-i18n-aria="computer"></div>
+    <div class="picker" id="pickPointer" data-i18n-aria="device"></div>
     <p class="note" id="noHostPointer" data-i18n="noHost" hidden></p>
     <div id="hostPointer">
       <div class="panel">
@@ -304,7 +304,7 @@
         </div>
       </div>
     </div>
-    <h2 data-i18n="allComputers"></h2>
+    <h2 data-i18n="allDevices"></h2>
     <div class="panel">
       <div class="row">
         <div class="label"><span data-i18n="interval"></span><small data-i18n="intervalHint"></small></div>
@@ -319,14 +319,14 @@
   <section id="keyboard" hidden>
     <h1 data-i18n="keyboard"></h1>
     <p class="lede" data-i18n="keyboardLede"></p>
-    <div class="picker" id="pickKeyboard" data-i18n-aria="computer"></div>
+    <div class="picker" id="pickKeyboard" data-i18n-aria="device"></div>
     <div class="panel" id="hostKeyboard">
       <div class="row">
         <div class="label"><span id="swapTitle"></span><small id="swapHint"></small></div>
         <button class="toggle" role="switch" id="swap" data-i18n-aria="swapAria"></button>
       </div>
     </div>
-    <h2 data-i18n="allComputers"></h2>
+    <h2 data-i18n="allDevices"></h2>
     <div class="panel">
       <div class="row">
         <div class="label" data-i18n="hkSwitch"></div>
@@ -354,7 +354,7 @@
       </div>
     </div>
     <div id="guide" hidden>
-      <h2 data-i18n="onTheMac"></h2>
+      <h2 data-i18n="onTheDevice"></h2>
       <div class="panel">
         <div class="pairing-live"><span class="pulse"></span><span data-i18n="pairWaiting"></span>
           <span style="flex:1"></span><button class="btn" id="cancelPair" data-i18n="pairStop"></button></div>
@@ -413,17 +413,17 @@ const TEXT = {
     // navigation
     navPages: "Pages", home: "Home", pointer: "Pointer", keyboard: "Keyboard", pairing: "Pairing", about: "About",
     // words used on several pages
-    thisPc: "This PC", computer: "Computer", allComputers: "All computers",
+    thisPc: "This PC", device: "Device", allDevices: "All devices",
     connected: "Connected", notConnected: "Not connected", offline: "offline", cancel: "Cancel",
     // Home
-    homeLede: "The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a Mac to put it where it sits on your desk. Drag an end of a yellow line to shorten where the pointer crosses. Point at the line between two Macs to stop the pointer crossing there.",
+    homeLede: "The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a device to put it where it sits on your desk. Drag an end of a yellow line to shorten where the pointer crosses. Point at the line between two devices to stop the pointer crossing there.",
     share: "Share keyboard and mouse", shareHint: "When off, the pointer stays on this PC.",
     autostart: "Start with Windows", autostartHint: "Runs in the notification area when you sign in.",
     switchNow: "Switch now", switchBtn: "Switch", switchHint: "Or press {keys}",
-    linkPairing: "Pairing…", linkConnected: "Mac connected", linkWaiting: "Waiting for the Mac",
-    paused: "Sharing is paused", controlling: "Controlling {name}", controllingPc: "Controlling this PC", theMac: "the Mac",
+    linkPairing: "Pairing…", linkConnected: "Device connected", linkWaiting: "Waiting for a device",
+    paused: "Sharing is paused", controlling: "Controlling {name}", controllingPc: "Controlling this PC", theDevice: "the device",
     // Home: the arrangement
-    stageEmpty: "Pair a Mac to place it here", stageDrag: "Drag a Mac to move it",
+    stageEmpty: "Pair a device to place it here", stageDrag: "Drag a device to move it",
     screenTitle: "Drag to move. Arrow keys move it too.", screenPcAria: "{name}, this PC",
     screenOnAria: "{name}, connected. Arrow keys move it.", screenOffAria: "{name}, not connected. Arrow keys move it.",
     seamOn: "Let the pointer cross here", seamOff: "Stop the pointer crossing here",
@@ -432,57 +432,57 @@ const TEXT = {
     endTop: "Top end of the crossing between {names}. Arrow keys move it.", endBottom: "Bottom end of the crossing between {names}. Arrow keys move it.",
     endValue: "Crosses from {lo}% to {hi}% of the shared edge",
     // Pointer
-    pointerLede: "Each paired computer has its own settings. The pointer there follows this PC's pointer as an absolute position, so its own tracking speed does not apply.",
-    noHost: "Pair a computer first; its settings appear here.",
+    pointerLede: "Each paired device has its own settings. The pointer there follows this PC's pointer as an absolute position, so its own tracking speed does not apply.",
+    noHost: "Pair a device first; its settings appear here.",
     kind: "Type", kindHint: "Sets the key mapping and the display size units.", kindMac: "Mac", kindWindows: "Windows PC",
     speed: "Speed", speedValue: "Speed value", speedMac: "Points moved there per pixel on this PC.", speedWin: "Pixels moved there per pixel on this PC.",
     reverse: "Reverse scrolling", display: "Display", displayW: "Display width", displayH: "Display height",
     sizeMac: "Size in points", sizeMacHint: "On the Mac: System Settings › Displays, the “looks like” size.",
-    sizeWin: "Size in scaled pixels", sizeWinHint: "On that PC: Settings › Display, the resolution divided by the scale (3840 × 2160 at 150% is 2560 × 1440).",
+    sizeWin: "Size in scaled pixels", sizeWinHint: "On the device: Settings › System › Display, the resolution divided by the scale (3840 × 2160 at 150% is 2560 × 1440).",
     interval: "Update interval", intervalValue: "Interval value", intervalHint: "Time between pointer updates. 16 ms is smoothest on most Macs; raise it if the pointer lags behind.",
     // Keyboard
-    keyboardLede: "Keys are sent by position, so each computer's own keyboard layout decides the characters.",
+    keyboardLede: "Keys are sent by position, so each device's own keyboard layout decides the characters.",
     swapAria: "Swap Alt and Win", swapMac: "Alt acts as Command, Win as Option", swapMacHint: "Matches where the keys sit on a Mac keyboard.",
     swapWin: "Swap Alt and Win", swapWinHint: "Off sends each key as it is, which suits a Windows PC.",
-    hkSwitch: "Switch between computers", hkPanic: "Return to this PC and pause sharing", hkPanicHint: "Works even when Bluetooth hangs.",
+    hkSwitch: "Switch between devices", hkPanic: "Return to this PC and pause sharing", hkPanicHint: "Works even when Bluetooth hangs.",
     change: "Change", hkNote: "A shortcut needs Ctrl, Alt, Shift or Win plus one other key.",
     hkPress: "Press the new shortcut…", hkRecording: "Press the keys together. Esc cancels.", hkAddMod: "Add Ctrl, Alt, Shift or Win to the key.",
     // Pairing
-    pairLedeNone: "Pair a Mac once; after that it connects by itself whenever Edgewalker runs.",
-    pairLedeSome: "Paired Macs connect by themselves whenever Edgewalker runs. Arrange them on Home.",
-    pairedNone: "No Mac paired", pairedOne: "1 Mac paired", pairedMany: "{n} Macs paired",
-    pairFirst: "Pair a Mac", pairAnother: "Pair another Mac",
+    pairLedeNone: "Pair a device once; after that it connects by itself whenever Edgewalker runs.",
+    pairLedeSome: "Paired devices connect by themselves whenever Edgewalker runs. Arrange them on Home.",
+    pairedNone: "No paired devices", pairedOne: "1 device paired", pairedMany: "{n} devices paired",
+    pairFirst: "Pair a device", pairAnother: "Pair another device",
     hasPointer: "Has the pointer", rename: "Rename", forget: "Forget",
-    onTheMac: "On the Mac", pairWaiting: "Waiting for the Mac to connect…", pairStop: "Stop pairing",
-    step1: "Turn Bluetooth off on every other Mac that is connected to this PC. While one is connected, a new Mac can't find this PC.",
-    step2: "On the Mac you are pairing, open System Settings › Bluetooth. If <strong class=\"pcName\"></strong> is under My Devices, click (i) › Forget This Device, then turn Bluetooth off and on.",
+    onTheDevice: "On the device (steps shown for a Mac)", pairWaiting: "Waiting for a device to connect…", pairStop: "Stop pairing",
+    step1: "Turn Bluetooth off on every other device that is connected to this PC through Edgewalker. While one is connected, a new device can't find this PC.",
+    step2: "On the device you are pairing, open System Settings › Bluetooth. If <strong class=\"pcName\"></strong> is under My Devices, click (i) › Forget This Device, then turn Bluetooth off and on.",
     step3: "Under Nearby Devices, find <strong class=\"pcName\"></strong> with a Bluetooth icon and click Connect. Skip the entry with a monitor icon: it pairs this PC as an audio device.",
     step4: "If Keyboard Setup Assistant opens, close it.",
-    step5: "This page asks for a name for the Mac. Then turn Bluetooth back on on the other Macs; they reconnect by themselves.",
-    pairAgain: "Pairing a Mac that is already in the list above? Click Forget on it first: that also removes it from Windows Bluetooth devices. If the Mac shows a nameless “Bluetooth device” instead of this PC, an old pairing is still on this PC: Forget it here and start again.",
-    pairKeyboard: "A keyboard shared through Edgewalker should not also be paired to the Mac on another channel: it lags on this PC.",
+    step5: "This page asks for a name for the device. Then turn Bluetooth back on on the other devices; they reconnect by themselves.",
+    pairAgain: "Pairing a device that is already in the list above? Click Forget on it first: that also removes it from Windows Bluetooth devices. If it shows a nameless “Bluetooth device” instead of this PC, an old pairing is still on this PC: Forget it here and start again.",
+    pairKeyboard: "A keyboard shared through Edgewalker should not also be paired to the same device on another channel: it lags on this PC.",
     // dialogs
-    forgetTitle: "Forget {name}?", forgetBody: "This PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. On that Mac, also remove this PC in System Settings › Bluetooth before you pair it again.",
-    nameTitle: "Name this Mac", nameBody: "Shown in Edgewalker only, to tell your Macs apart.", nameAria: "Mac name", later: "Later", save: "Save",
+    forgetTitle: "Forget {name}?", forgetBody: "This PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. On that device, also remove this PC in the Bluetooth settings before you pair it again.",
+    nameTitle: "Name this device", nameBody: "Shown in Edgewalker only, to tell your devices apart.", nameAria: "Device name", later: "Later", save: "Save",
     // About
-    version: "Version {v}", aboutLede: "Share this PC's keyboard and mouse with a Mac over Bluetooth. Nothing to install on the Mac, no network needed.",
+    version: "Version {v}", aboutLede: "Share this PC's keyboard and mouse with another device over Bluetooth. Nothing to install on the other side, no network needed.",
     license: "Released under the MIT License.", logFile: "Log file", open: "Open",
   },
   zh: {
     // navigation
     navPages: "页面", home: "主页", pointer: "指针", keyboard: "键盘", pairing: "配对", about: "关于",
     // words used on several pages
-    thisPc: "这台电脑", computer: "电脑", allComputers: "所有电脑",
+    thisPc: "这台电脑", device: "设备", allDevices: "所有设备",
     connected: "已连接", notConnected: "未连接", offline: "未连接", cancel: "取消",
     // Home
-    homeLede: "两个屏幕相接的地方（黄线）就是指针通过的地方。把 Mac 拖到它在桌上的实际位置；拖动黄线的一端，可以缩短指针能通过的范围；把指针移到两台 Mac 之间的线上，可以禁止指针从那里通过。",
+    homeLede: "两个屏幕相接的地方（黄线）就是指针通过的地方。把设备拖到它在桌上的实际位置；拖动黄线的一端，可以缩短指针能通过的范围；把指针移到两台设备之间的线上，可以禁止指针从那里通过。",
     share: "共享键盘和鼠标", shareHint: "关闭后，指针只留在这台电脑上。",
     autostart: "开机时启动", autostartHint: "登录 Windows 后在通知区域运行。",
     switchNow: "立即切换", switchBtn: "切换", switchHint: "或按 {keys}",
-    linkPairing: "正在配对…", linkConnected: "Mac 已连接", linkWaiting: "正在等待 Mac",
-    paused: "共享已暂停", controlling: "正在控制 {name}", controllingPc: "正在控制这台电脑", theMac: "Mac",
+    linkPairing: "正在配对…", linkConnected: "设备已连接", linkWaiting: "正在等待设备",
+    paused: "共享已暂停", controlling: "正在控制 {name}", controllingPc: "正在控制这台电脑", theDevice: "设备",
     // Home: the arrangement
-    stageEmpty: "配对 Mac 后可在这里排列", stageDrag: "拖动 Mac 可调整位置",
+    stageEmpty: "配对设备后可在这里排列", stageDrag: "拖动设备可调整位置",
     screenTitle: "拖动可移动，也可以用方向键。", screenPcAria: "{name}，这台电脑",
     screenOnAria: "{name}，已连接。按方向键移动。", screenOffAria: "{name}，未连接。按方向键移动。",
     seamOn: "允许指针从这里通过", seamOff: "禁止指针从这里通过",
@@ -491,40 +491,40 @@ const TEXT = {
     endTop: "{names} 之间通过范围的上端。按方向键移动。", endBottom: "{names} 之间通过范围的下端。按方向键移动。",
     endValue: "可通过范围：相接边的 {lo}% 到 {hi}%",
     // Pointer
-    pointerLede: "每台已配对的电脑都有单独的设置。那边的指针直接跟随这台电脑的指针位置，因此它自己的跟踪速度设置不起作用。",
-    noHost: "请先配对一台电脑，它的设置会显示在这里。",
+    pointerLede: "每台已配对的设备都有单独的设置。那边的指针直接跟随这台电脑的指针位置，因此它自己的跟踪速度设置不起作用。",
+    noHost: "请先配对一台设备，它的设置会显示在这里。",
     kind: "类型", kindHint: "决定按键对应方式和显示器尺寸的单位。", kindMac: "Mac", kindWindows: "Windows PC",
     speed: "速度", speedValue: "速度数值", speedMac: "这台电脑上每移动 1 像素，那边移动多少点。", speedWin: "这台电脑上每移动 1 像素，那边移动多少像素。",
     reverse: "反转滚动方向", display: "显示器", displayW: "显示器宽度", displayH: "显示器高度",
     sizeMac: "尺寸（点）", sizeMacHint: "在 Mac 上打开系统设置 › 显示器，填写当前选用的缩放分辨率。",
-    sizeWin: "尺寸（缩放后的像素）", sizeWinHint: "在那台电脑上打开设置 › 系统 › 屏幕，用分辨率除以缩放比例（3840 × 2160、150% 即 2560 × 1440）。",
+    sizeWin: "尺寸（缩放后的像素）", sizeWinHint: "在设备上打开设置 › 系统 › 屏幕，用分辨率除以缩放比例（3840 × 2160、150% 即 2560 × 1440）。",
     interval: "更新间隔", intervalValue: "间隔数值", intervalHint: "两次指针更新之间的时间。16 ms 在多数 Mac 上最流畅；如果指针跟不上，请调大。",
     // Keyboard
-    keyboardLede: "按键按位置发送，输入什么字符由每台电脑自己的键盘布局决定。",
+    keyboardLede: "按键按位置发送，输入什么字符由每台设备自己的键盘布局决定。",
     swapAria: "交换 Alt 和 Win", swapMac: "Alt 用作 Command，Win 用作 Option", swapMacHint: "与 Mac 键盘上的按键位置一致。",
     swapWin: "交换 Alt 和 Win", swapWinHint: "关闭时按键原样发送，适合 Windows PC。",
-    hkSwitch: "在电脑之间切换", hkPanic: "回到这台电脑并暂停共享", hkPanicHint: "蓝牙卡住时也有效。",
+    hkSwitch: "在设备之间切换", hkPanic: "回到这台电脑并暂停共享", hkPanicHint: "蓝牙卡住时也有效。",
     change: "更改", hkNote: "快捷键需要包含 Ctrl、Alt、Shift 或 Win，再加一个其他按键。",
     hkPress: "请按新的快捷键…", hkRecording: "请同时按下这些键。按 Esc 取消。", hkAddMod: "请加上 Ctrl、Alt、Shift 或 Win。",
     // Pairing
-    pairLedeNone: "Mac 只需配对一次，之后 Edgewalker 运行时会自动连接。",
-    pairLedeSome: "Edgewalker 运行时，已配对的 Mac 会自动连接。可在“主页”排列它们的位置。",
-    pairedNone: "没有已配对的 Mac", pairedOne: "已配对 1 台 Mac", pairedMany: "已配对 {n} 台 Mac",
-    pairFirst: "配对 Mac", pairAnother: "配对另一台 Mac",
+    pairLedeNone: "设备只需配对一次，之后 Edgewalker 运行时会自动连接。",
+    pairLedeSome: "Edgewalker 运行时，已配对的设备会自动连接。可在“主页”排列它们的位置。",
+    pairedNone: "没有已配对的设备", pairedOne: "已配对 1 台设备", pairedMany: "已配对 {n} 台设备",
+    pairFirst: "配对设备", pairAnother: "配对另一台设备",
     hasPointer: "指针在这里", rename: "重命名", forget: "移除",
-    onTheMac: "在 Mac 上操作", pairWaiting: "正在等待 Mac 连接…", pairStop: "停止配对",
-    step1: "先关闭其他已连接到这台电脑的 Mac 的蓝牙。只要还有一台连着，新的 Mac 就找不到这台电脑。",
-    step2: "在要配对的 Mac 上打开系统设置 › 蓝牙。如果“我的设备”里有 <strong class=\"pcName\"></strong>，请点按 (i) › 忽略此设备，然后关闭再打开蓝牙。",
+    onTheDevice: "在设备上操作（以 Mac 为例）", pairWaiting: "正在等待设备连接…", pairStop: "停止配对",
+    step1: "先关闭其他通过 Edgewalker 连接到这台电脑的设备的蓝牙。只要还有一台连着，新的设备就找不到这台电脑。",
+    step2: "在要配对的设备上打开系统设置 › 蓝牙。如果“我的设备”里有 <strong class=\"pcName\"></strong>，请点按 (i) › 忽略此设备，然后关闭再打开蓝牙。",
     step3: "在“附近的设备”中找到带蓝牙图标的 <strong class=\"pcName\"></strong>，点按“连接”。不要选带显示器图标的那一项，它会把这台电脑配对成音频设备。",
     step4: "如果弹出“键盘设置助理”，请关闭它。",
-    step5: "接着在本页为这台 Mac 命名。然后重新打开其他 Mac 的蓝牙，它们会自动连接。",
-    pairAgain: "要配对的 Mac 已经在上面的列表中？请先点击它的“移除”，这也会把它从 Windows 的蓝牙设备中删除。如果 Mac 上显示的是没有名称的“蓝牙设备”，而不是这台电脑，说明这台电脑上还留有旧的配对：请在这里移除后重新配对。",
-    pairKeyboard: "通过 Edgewalker 共享的键盘，不要再用其他通道与 Mac 配对，否则在这台电脑上会有延迟。",
+    step5: "接着在本页为这台设备命名。然后重新打开其他设备的蓝牙，它们会自动连接。",
+    pairAgain: "要配对的设备已经在上面的列表中？请先点击它的“移除”，这也会把它从 Windows 的蓝牙设备中删除。如果它显示的是没有名称的“蓝牙设备”，而不是这台电脑，说明这台电脑上还留有旧的配对：请在这里移除后重新配对。",
+    pairKeyboard: "通过 Edgewalker 共享的键盘，不要再用其他通道与同一台设备配对，否则在这台电脑上会有延迟。",
     // dialogs
-    forgetTitle: "移除 {name}？", forgetBody: "这台电脑将不再向它发送键盘和鼠标输入，并把它从 Windows 的蓝牙设备中删除。重新配对之前，还需要在那台 Mac 的系统设置 › 蓝牙中移除这台电脑。",
-    nameTitle: "为这台 Mac 命名", nameBody: "仅在 Edgewalker 中显示，用来区分多台 Mac。", nameAria: "Mac 名称", later: "以后再说", save: "保存",
+    forgetTitle: "移除 {name}？", forgetBody: "这台电脑将不再向它发送键盘和鼠标输入，并把它从 Windows 的蓝牙设备中删除。重新配对之前，还需要在那台设备的蓝牙设置中移除这台电脑。",
+    nameTitle: "为这台设备命名", nameBody: "仅在 Edgewalker 中显示，用来区分多台设备。", nameAria: "设备名称", later: "以后再说", save: "保存",
     // About
-    version: "版本 {v}", aboutLede: "通过蓝牙让 Mac 共用这台电脑的键盘和鼠标。Mac 上无需安装任何软件，也不需要网络。",
+    version: "版本 {v}", aboutLede: "通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。对方无需安装任何软件，也不需要网络。",
     license: "以 MIT 许可证发布。", logFile: "日志文件", open: "打开",
   },
 };
@@ -879,7 +879,7 @@ function render(s) {
     : s.connected ? ["ok", t("linkConnected")] : ["", t("linkWaiting")];
   $("linkDot").className = "dot " + link[0]; $("linkText").textContent = link[1];
   $("targetText").textContent = !s.enabled ? t("paused")
-    : s.target === "remote" ? t("controlling", { name: (s.macs || []).find(m => m.active)?.name ?? t("theMac") }) : t("controllingPc");
+    : s.target === "remote" ? t("controlling", { name: (s.macs || []).find(m => m.active)?.name ?? t("theDevice") }) : t("controllingPc");
   $("switchHint").innerHTML = t("switchHint", { keys: kbd(s.switchHotkey) });
   $("enabled").setAttribute("aria-checked", s.enabled);
   $("switchNow").disabled = !s.connected || !s.enabled;

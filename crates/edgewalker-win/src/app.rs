@@ -437,7 +437,7 @@ fn status_text(a: &WinApp, t: &Text) -> String {
     };
     let target = match a.router.target() {
         Target::Local => t.on_pc,
-        Target::Remote => t.on_mac,
+        Target::Remote => t.on_device,
     };
     let paused = if a.router.enabled() { "" } else { t.paused };
     format!("{target}{paused} · {link}")
@@ -695,7 +695,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
                     "invertWheel": s.host(id).invert_wheel,
                     "swapAltWin": s.host(id).modifier_preset == ModifierPreset::SwapAltWin,
                     "id": id,
-                    "name": s.host_names.get(id).cloned().or_else(|| h.map(|h| h.bt_name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| "Mac".into()),
+                    "name": s.host_names.get(id).cloned().or_else(|| h.map(|h| h.bt_name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| i18n::text().device.into()),
                     "btName": h.map(|h| h.bt_name.clone()).unwrap_or_default(),
                     "online": h.is_some_and(|h| h.online),
                     "active": h.is_some_and(|h| h.active),
