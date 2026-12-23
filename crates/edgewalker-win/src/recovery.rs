@@ -3,7 +3,7 @@
 //! service with it, and it does not come back when the adapter does.
 //!
 //! This only observes. Nothing here or in `hogp` resets the radio or the
-//! adapter: that left Windows' Bluetooth unusable (TROUBLESHOOTING 3.1).
+//! adapter: that left Windows' Bluetooth unusable (see TROUBLESHOOTING.md).
 
 use std::time::Duration;
 
