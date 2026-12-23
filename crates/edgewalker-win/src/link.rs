@@ -24,6 +24,8 @@ pub enum LinkEvent {
     AdapterTimeout,
     /// The adapter is there again after it was gone.
     AdapterBack,
+    /// Pairing switched itself off: no device was paired in time.
+    PairingTimedOut,
 }
 
 #[derive(Debug, Clone, Default)]

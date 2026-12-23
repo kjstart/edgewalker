@@ -474,7 +474,7 @@ const TEXT = {
     pairedNone: "No paired devices", pairedOne: "1 device paired", pairedMany: "{n} devices paired",
     pairFirst: "Pair a device", pairAnother: "Pair another device",
     hasPointer: "Has the pointer", rename: "Rename", forget: "Forget",
-    onTheDevice: "On the device (steps shown for a Mac)", pairWaiting: "Waiting for a device to connect… Stops by itself after two minutes.", pairStop: "Stop pairing",
+    onTheDevice: "On the device (steps shown for a Mac)", pairWaiting: "Waiting for a device to connect…", pairTimedOut: "No device connected in time. Pairing stopped.", pairStop: "Stop pairing",
     step1: "Turn Bluetooth off on every other device that is connected to this PC through Edgewalker. While one is connected, a new device can't find this PC.",
     step2: "On the device you are pairing, open System Settings › Bluetooth. If <strong class=\"pcName\"></strong> is under My Devices, click (i) › Forget This Device, then turn Bluetooth off and on.",
     step3: "Under Nearby Devices, find <strong class=\"pcName\"></strong> with a Bluetooth icon and click Connect. Skip the entry with a monitor icon: it pairs this PC as an audio device.",
@@ -535,7 +535,7 @@ const TEXT = {
     pairedNone: "没有已配对的设备", pairedOne: "已配对 1 台设备", pairedMany: "已配对 {n} 台设备",
     pairFirst: "配对设备", pairAnother: "配对另一台设备",
     hasPointer: "指针在这里", rename: "重命名", forget: "移除",
-    onTheDevice: "在设备上操作（以 Mac 为例）", pairWaiting: "正在等待设备连接… 两分钟后自动停止。", pairStop: "停止配对",
+    onTheDevice: "在设备上操作（以 Mac 为例）", pairWaiting: "正在等待设备连接…", pairTimedOut: "没有设备在限定时间内连接，配对已停止。", pairStop: "停止配对",
     step1: "先关闭其他通过 Edgewalker 连接到这台电脑的设备的蓝牙。只要还有一台连着，新的设备就找不到这台电脑。",
     step2: "在要配对的设备上打开系统设置 › 蓝牙。如果“我的设备”里有 <strong class=\"pcName\"></strong>，请点按 (i) › 忽略此设备，然后关闭再打开蓝牙。",
     step3: "在“附近的设备”中找到带蓝牙图标的 <strong class=\"pcName\"></strong>，点按“连接”。不要选带显示器图标的那一项，它会把这台电脑配对成音频设备。",
@@ -930,7 +930,7 @@ function render(s) {
   $("pairLede").textContent = t(macs.length ? "pairLedeSome" : "pairLedeNone");
   renderMacs(macs);
   $("pairSummary").textContent = t(macs.length === 0 ? "pairedNone" : macs.length === 1 ? "pairedOne" : "pairedMany", { n: macs.length });
-  $("pairBtn").textContent = t(macs.length ? "pairAnother" : "pairFirst");
+  pairTick(s, macs.length);
   $("pairBtn").disabled = s.pairing;
   if (pendingName && macs.some(m => m.id === pendingName) && !$("nameBox").open) askName(pendingName);
   if ($("guide").hidden !== !s.pairing) { $("guide").hidden = !s.pairing; if (!first) fit(); }
@@ -1000,7 +1000,23 @@ function hostNumber(input, range, key, min, max) {
 hostNumber($("scale"), $("scaleRange"), "pointerScale", 0.05, 5);
 hostNumber($("macW"), null, "width", 200, 8000);
 hostNumber($("macH"), null, "height", 200, 5000);
-$("pairBtn").onclick = () => send("pair");
+$("pairBtn").onclick = () => { pairUi.timedOut = false; send("pair"); };
+// The pairing button counts down while pairing is on.
+var pairUi = { on: false, left: 0, count: 0, timer: 0, timedOut: false };
+function pairLabel() {
+  const label = t(pairUi.count ? "pairAnother" : "pairFirst");
+  $("pairBtn").textContent = pairUi.on ? label + " (" + pairUi.left + ")" : label;
+}
+function pairTick(s, count) {
+  if (pairUi.on && !s.pairing && count === pairUi.count && pairUi.left <= 2) pairUi.timedOut = true;
+  if (count !== pairUi.count) pairUi.timedOut = false;
+  pairUi.on = !!s.pairing; pairUi.count = count;
+  if (pairUi.on) pairUi.left = s.pairingLeft || 0;
+  clearInterval(pairUi.timer);
+  if (pairUi.on) pairUi.timer = setInterval(() => { if (pairUi.left > 0) pairUi.left--; pairLabel(); }, 1000);
+  pairLabel();
+  if (pairUi.timedOut) $("pairSummary").textContent = t("pairTimedOut");
+}
 
 // Paired Macs: one row each.
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

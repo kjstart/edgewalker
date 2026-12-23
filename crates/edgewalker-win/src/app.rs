@@ -687,6 +687,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "seamMin": { "part": edgewalker_core::layout::MIN_CROSSING, "units": edgewalker_core::layout::MIN_CROSSING_UNITS },
             "pairedCount": s.hosts().len(),
             "pairing": crate::hogp::PAIRING.load(Ordering::SeqCst),
+            "pairingLeft": crate::hogp::pairing_left(),
             "edge": format!("{:?}", s.remote_edge),
             "swapAltWin": s.modifier_preset == ModifierPreset::SwapAltWin,
             "pointerScale": s.pointer_scale,
@@ -1202,6 +1203,8 @@ fn on_link_event(ev: LinkEvent) {
         LinkEvent::AdapterBack => {
             with_app(|a| a.adapter_timeouts.clear());
         }
+        // The window shows it; the state goes out below.
+        LinkEvent::PairingTimedOut => {}
     }
     update_tray();
 }
