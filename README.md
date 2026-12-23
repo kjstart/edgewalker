@@ -1,12 +1,14 @@
 # Edgewalker
 
+**English** · [中文](#中文)
+
 Share the keyboard and mouse of a Windows PC with a Mac over Bluetooth.
 
-The PC presents itself to the Mac as an ordinary Bluetooth keyboard and mouse, so **nothing is installed on the Mac**. Push the pointer past the edge of the screen to control the Mac; push it back to return.
+The PC presents itself as an ordinary Bluetooth keyboard and mouse, so **nothing is installed on the other device**. Push the pointer past the edge of the screen to control it; push it back to return.
 
 - Bluetooth only: no Wi-Fi or other network
-- No driver, nothing to install on the Mac
-- Several Macs at once, arranged like displays
+- No driver, nothing to install on the other device
+- Several devices at once, arranged like displays
 - English and Simplified Chinese, following the Windows display language
 
 Only keyboard and mouse are shared: no clipboard, files, screen or audio.
@@ -26,26 +28,32 @@ Needs Windows 10 or 11 with a Bluetooth LE adapter that can act as a peripheral 
 3. If macOS opens Keyboard Setup Assistant, close it.
 4. Name the Mac on the Pairing page, then set its display size on the Pointer page (System Settings › Displays shows it).
 
-After that the Mac connects by itself whenever Edgewalker runs.
+After that it connects by itself whenever Edgewalker runs.
+
+## Other devices
+
+Edgewalker is made for and tested with Macs. Anything that accepts a Bluetooth keyboard and mouse can be paired the same way.
+
+An iPhone works: typing as it is, and the pointer once *AssistiveTouch* is on (Settings › Accessibility › Touch). Set its display size in points on the Pointer page. While the PC is connected, the iPhone does not show its on-screen keyboard.
 
 ## Use
 
 | Action | How |
 | --- | --- |
-| Go to the Mac | Push the pointer past the edge where the Mac sits |
+| Go to the other device | Push the pointer past the edge where it sits |
 | Come back | Push the pointer back past the facing edge |
 | Switch without the mouse | `Ctrl+Alt+Space` |
 | All input back to this PC, pause sharing | `Ctrl+Alt+Backspace` |
 | Open the window | Click the tray icon |
 | Pause / resume | Home › *Share keyboard and mouse* |
 | Start with Windows | Home › *Start with Windows* |
-| Arrange the computers | Home: drag a Mac to where it sits on your desk |
+| Arrange the screens | Home: drag a device to where it sits on your desk |
 | Limit where the pointer crosses | Home: drag an end of a yellow line; double-click it to restore |
 | Alt/Win as ⌘/⌥ | Keyboard page |
 | Change the shortcuts | Keyboard page › *Change* |
-| Pointer speed, scrolling direction, display size | Pointer page, per computer |
+| Pointer speed, scrolling direction, display size | Pointer page, per device |
 
-Holding a key or mouse button while switching releases it on the old computer; drags cannot cross screens.
+Holding a key or mouse button while switching releases it on the old device; drags cannot cross screens.
 
 ## Settings file
 
@@ -53,10 +61,10 @@ Holding a key or mouse button while switching releases it on the old computer; d
 
 ## Limits
 
-- One display per Mac.
-- The Mac lists the PC as a computer named after it.
+- One display per device.
+- The other device lists the PC as a computer named after it.
 - The Windows lock screen, UAC prompts and secure input are not captured.
-- Pointer updates are a little less even than from a mouse paired directly to the Mac.
+- Pointer updates are a little less even than from a mouse paired directly.
 
 ## Problems
 
@@ -79,3 +87,95 @@ Design: [ARCHITECTURE.md](ARCHITECTURE.md).
 ## License
 
 MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
+
+---
+
+# 中文
+
+[English](#edgewalker) · **中文**
+
+通过蓝牙，让 Mac 共用 Windows 电脑的键盘和鼠标。
+
+这台电脑对外就是一个普通的蓝牙键盘和鼠标，所以**对方设备上不用安装任何东西**。把指针推出屏幕边缘就能控制对方，推回来就回到这台电脑。
+
+- 只用蓝牙：不需要 Wi-Fi 或其他网络
+- 免驱动，对方设备上不装任何软件
+- 可同时连接多台设备，像排列显示器一样摆放
+- 界面支持中文和英文，跟随 Windows 显示语言
+
+只共享键盘和鼠标：不共享剪贴板、文件、屏幕和声音。
+
+名字的来由：Edgewalker，行走在两个世界之间的人。
+
+## 安装
+
+在 [Releases](https://github.com/kjstart/edgewalker/releases) 下载安装包或绿色版压缩包。
+
+需要 Windows 10 或 11、一个能作为外设工作的低功耗蓝牙适配器（可用 `edgewalker-probe.exe` 检查），以及 Microsoft Edge WebView2 运行时（Windows 11 自带）。
+
+## 配对 Mac
+
+1. 启动 Edgewalker。它常驻在通知区域；还没有配对设备时会直接打开“配对”页。
+2. 在 Mac 上打开 系统设置 › 蓝牙 ›“附近的设备”，连接名称是这台电脑、带**“连接”按钮**和蓝牙图标的那一项，不要选带显示器图标的那一项。
+3. 如果 macOS 弹出“键盘设置助理”，关掉它。
+4. 在“配对”页给这台 Mac 起个名字，再到“指针”页填它的显示器尺寸（Mac 的 系统设置 › 显示器 里能看到）。
+
+之后只要 Edgewalker 在运行，它就会自动连接。
+
+## 其他设备
+
+Edgewalker 是为 Mac 做的，也只在 Mac 上完整测试过。凡是能连接蓝牙键盘和鼠标的设备，都可以用同样的方法配对。
+
+iPhone 可以用：打字直接可用；打开“辅助触控”（设置 › 辅助功能 › 触控）后指针也可用。在“指针”页按点数填它的屏幕尺寸。这台电脑连着的时候，iPhone 不会弹出屏幕键盘。
+
+## 使用
+
+| 操作 | 方法 |
+| --- | --- |
+| 切到对方设备 | 把指针推出它所在那一侧的屏幕边缘 |
+| 切回来 | 把指针从相对的那条边推回来 |
+| 不用鼠标切换 | `Ctrl+Alt+Space` |
+| 所有输入回到这台电脑并暂停共享 | `Ctrl+Alt+Backspace` |
+| 打开窗口 | 点击托盘图标 |
+| 暂停 / 恢复 | 主页 ›“共享键盘和鼠标” |
+| 开机时启动 | 主页 ›“开机时启动” |
+| 排列屏幕 | 主页：把设备拖到它在桌上的实际位置 |
+| 限制指针通过的范围 | 主页：拖动黄线的一端；双击恢复 |
+| Alt/Win 用作 ⌘/⌥ | “键盘”页 |
+| 修改快捷键 | “键盘”页 ›“更改” |
+| 指针速度、滚动方向、显示器尺寸 | “指针”页，每台设备单独设置 |
+
+切换时按住的按键或鼠标键会在原来的设备上松开；拖动不能跨屏幕。
+
+## 设置文件
+
+窗口里的所有设置都保存在 `%APPDATA%\Edgewalker\settings.json`。`language`（`auto` | `en` | `zh`）只能在这个文件里改。
+
+## 限制
+
+- 每台设备只支持一个显示器。
+- 对方设备会把这台电脑显示成一台以它命名的电脑。
+- Windows 的锁屏界面、UAC 提示和安全输入不会被捕获。
+- 指针刷新比直接配对的鼠标略不均匀。
+
+## 遇到问题
+
+已知问题和解决办法见 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)（英文）。日志在 `%APPDATA%\Edgewalker\edgewalker.log`（“关于”页 ›“日志文件”），其中不记录你输入的内容。
+
+## 构建
+
+需要 Rust（MSVC 工具链）和 Windows SDK：
+
+```powershell
+cargo build --release -p edgewalker-win
+```
+
+```powershell
+cargo test -p edgewalker-core -p edgewalker-win
+```
+
+设计说明：[ARCHITECTURE.md](ARCHITECTURE.md)（英文）。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。© 2026 Alvin Liu · https://www.alvinliu.com

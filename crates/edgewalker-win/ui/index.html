@@ -102,6 +102,8 @@
   }
   .scr b { font-weight: 600; font-size: 12px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .scr small { font-size: 11px; color: var(--text-2); white-space: nowrap; }
+  /* The pointer is on another device: show no cursor of this PC in the window. */
+  body.away, body.away * { cursor: none !important; }
   .scr.mac { border-color: var(--indigo-soft); cursor: grab; touch-action: none; }
   .scr.mac.off { border-style: dashed; box-shadow: none; opacity: .6; }
   .scr.dragging { opacity: .75; cursor: grabbing; z-index: 4; box-shadow: 0 14px 30px rgba(0, 0, 0, .3); }
@@ -298,9 +300,9 @@
       <div class="panel">
         <div class="row">
           <div class="label"><span id="sizeTitle"></span><small id="sizeHint"></small></div>
-          <input type="number" id="macW" min="480" max="8000" step="1" data-i18n-aria="displayW">
+          <input type="number" id="macW" min="200" max="8000" step="1" data-i18n-aria="displayW">
           <span class="unit">×</span>
-          <input type="number" id="macH" min="480" max="5000" step="1" data-i18n-aria="displayH">
+          <input type="number" id="macH" min="200" max="5000" step="1" data-i18n-aria="displayH">
         </div>
       </div>
     </div>
@@ -872,6 +874,7 @@ function fit() {
 }
 
 function render(s) {
+  document.body.classList.toggle("away", s.target === "remote"); // this PC's cursor is hidden then
   const first = !S;
   S = s;
   document.querySelectorAll(".pcName").forEach(e => e.textContent = s.computerName);
@@ -961,8 +964,8 @@ function hostNumber(input, range, key, min, max) {
   input.onchange = () => commit(input.value);
 }
 hostNumber($("scale"), $("scaleRange"), "pointerScale", 0.05, 5);
-hostNumber($("macW"), null, "width", 480, 8000);
-hostNumber($("macH"), null, "height", 480, 5000);
+hostNumber($("macW"), null, "width", 200, 8000);
+hostNumber($("macH"), null, "height", 200, 5000);
 $("pairBtn").onclick = () => send("pair");
 
 // Paired Macs: one row each.

@@ -781,7 +781,7 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             });
         }
         ("set", Some("macWidth")) | ("set", Some("macHeight")) => {
-            let Some(v) = num.filter(|v| (480.0..=8000.0).contains(v)) else { return };
+            let Some(v) = num.filter(|v| (200.0..=8000.0).contains(v)) else { return };
             with_app(|a| if key == Some("macWidth") { a.settings.mac_width = v as u32 } else { a.settings.mac_height = v as u32 });
         }
         ("switch", _) => {
@@ -974,7 +974,7 @@ fn on_host_setting(key: &str, value: Option<&serde_json::Value>) {
                 relayout = true;
             }
             ("width", Some(x)) | ("height", Some(x)) => {
-                let Some(n) = x.as_f64().filter(|n| (480.0..=8000.0).contains(n)) else { return false };
+                let Some(n) = x.as_f64().filter(|n| (200.0..=8000.0).contains(n)) else { return false };
                 if key == "width" { h.width = n as u32 } else { h.height = n as u32 }
                 a.settings.resize_host(&id, old);
                 relayout = true;
