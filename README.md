@@ -8,6 +8,7 @@ The PC presents itself as an ordinary Bluetooth keyboard and mouse, so **nothing
 
 - Bluetooth only: no Wi-Fi or other network
 - No driver, nothing to install on the other device
+- Works with any keyboard and mouse on the PC, wired or 2.4 GHz wireless: a keyboard that cannot connect to a phone by itself can type on it
 - Several devices at once, arranged like displays
 - English and Simplified Chinese, following the Windows display language
 
@@ -99,6 +100,7 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 
 - 只用蓝牙：不需要 Wi-Fi 或其他网络
 - 免驱动，对方设备上不装任何软件
+- 电脑上接的任何键盘和鼠标都能用，有线或 2.4G 无线均可：本身连不了手机的键盘，也能在手机上打字
 - 可同时连接多台设备，像排列显示器一样摆放
 - 界面支持中文和英文，跟随 Windows 显示语言
 
