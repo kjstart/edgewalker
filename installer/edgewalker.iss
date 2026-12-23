@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for the Edgewalker installer.
 ; Compile from the repository root:
-;   iscc /DAppVersion=0.22.0 installer\edgewalker.iss
+;   iscc /DAppVersion=0.23.0 installer\edgewalker.iss
 ; Expects target\release\edgewalker.exe to exist. Output: dist\Edgewalker-<version>-setup.exe
 ;
 ; Per-user install (no administrator rights): the app keeps its settings in
@@ -37,9 +37,14 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 ; The app holds this mutex while it runs (main.rs). Setup and uninstall ask
-; the user to quit it first, so the exe can be replaced.
-AppMutex=Edgewalker.Running
+; the user to quit it first, so the exe can be replaced. The second name is
+; the one used up to 0.22, when the program was called Edgewalker.
+AppMutex=Edgewalker.Running,Edgewalker.Running
 CloseApplications=no
+
+[InstallDelete]
+; The program file's name up to 0.22.
+Type: files; Name: "{app}\edgewalker.exe"
 
 [Files]
 Source: "..\target\release\edgewalker.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -57,4 +62,6 @@ Filename: "{app}\edgewalker.exe"; Description: "Start Edgewalker"; Flags: nowait
 [Registry]
 ; Created by the app itself (Home > Start with Windows). Setup does not
 ; create it; uninstall removes it so no entry points at a deleted exe.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Edgewalker"; Flags: dontcreatekey uninsdeletevalue
+; The entry's name up to 0.22, still there if the app never ran after the update.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Edgewalker"; Flags: dontcreatekey uninsdeletevalue

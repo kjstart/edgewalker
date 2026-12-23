@@ -19,6 +19,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "edgewalker-core"
+version = "0.23.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "edgewalker-win"
+version = "0.23.0"
+dependencies = [
+ "edgewalker-core",
+ "embed-resource",
+ "serde_json",
+ "webview2-com",
+ "windows",
+ "windows-future",
+]
+
+[[package]]
 name = "embed-resource"
 version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -249,26 +269,6 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
-
-[[package]]
-name = "edgewalker-core"
-version = "0.22.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "edgewalker-win"
-version = "0.22.0"
-dependencies = [
- "embed-resource",
- "serde_json",
- "edgewalker-core",
- "webview2-com",
- "windows",
- "windows-future",
-]
 
 [[package]]
 name = "unicode-ident"

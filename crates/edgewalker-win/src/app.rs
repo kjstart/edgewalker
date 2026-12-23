@@ -608,6 +608,8 @@ fn open_ui_ok(page: Option<&str>) -> bool {
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("Edgewalker");
+/// The entry's name up to 0.22.
+const OLD_RUN_VALUE: PCWSTR = w!("Edgewalker");
 
 fn run_command() -> Option<String> {
     std::env::current_exe().ok().map(|p| format!("\"{}\"", p.display()))
@@ -639,6 +641,31 @@ fn set_autostart(on: bool) {
         }
     };
     log(&format!("start with Windows: {} ({:?})", if on { "on" } else { "off" }, r));
+}
+
+/// Move the autostart entry written up to 0.22 to the new name and this exe.
+/// Does nothing when there is no old entry.
+pub fn migrate_autostart() {
+    use windows::Win32::System::Registry::*;
+    if unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, OLD_RUN_VALUE, RRF_RT_REG_SZ, None, None, None) }.is_err() {
+        return;
+    }
+    // Windows keeps "disabled in Task Manager" separately, by entry name (odd
+    // first byte). An entry switched off there must not come back on.
+    let approved = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+    let mut state = [0u8; 64];
+    let mut n = state.len() as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, approved, OLD_RUN_VALUE, RRF_RT_REG_BINARY, None, Some(state.as_mut_ptr() as *mut _), Some(&mut n)) };
+    let disabled = r.is_ok() && n > 0 && state[0] & 1 == 1;
+    if !disabled {
+        set_autostart(true);
+        if !autostart_enabled() {
+            log("the old autostart entry is kept: the new one could not be written");
+            return;
+        }
+    }
+    let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, OLD_RUN_VALUE) };
+    log(format!("old autostart entry removed ({r:?}){}", if disabled { "; it was disabled in Windows, so no new one was made" } else { "" }));
 }
 
 /// Snapshot for the app window.

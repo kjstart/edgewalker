@@ -173,10 +173,10 @@
   .btn.danger { color: #c42b1c; }
   @media (prefers-color-scheme: dark) { .btn.danger { color: #ff99a4; } }
   .btn:disabled { opacity: .45; }
-  .toggle { all: unset; width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--text-2); position: relative; flex: none; }
-  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-2); transition: left .15s, background .15s; }
+  .toggle { all: unset; box-sizing: border-box; width: 44px; height: 24px; border-radius: 12px; border: 1px solid var(--text-2); position: relative; flex: none; }
+  .toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-2); transition: left .15s, background .15s; }
   .toggle[aria-checked="true"] { background: var(--indigo-soft); border-color: transparent; }
-  .toggle[aria-checked="true"]::after { left: 23px; background: #fff; }
+  .toggle[aria-checked="true"]::after { left: 22px; background: #fff; }
   input[type="range"] { width: 200px; accent-color: var(--indigo-soft); }
   input[type="number"] {
     width: 74px; padding: 5px 8px; border-radius: 5px; border: 1px solid var(--stroke);
