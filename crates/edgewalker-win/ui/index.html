@@ -118,6 +118,8 @@
   body.away, body.away * { cursor: none !important; }
   .scr.mac { border-color: var(--indigo-soft); cursor: grab; touch-action: none; }
   .scr.mac.off { border-style: dashed; box-shadow: none; opacity: .6; }
+  /* placed away from the other screens: paired, but the pointer does not go there */
+  .scr.mac.apart { border-color: var(--text-2); box-shadow: none; }
   .scr.dragging { opacity: .75; cursor: grabbing; z-index: 4; box-shadow: 0 14px 30px rgba(0, 0, 0, .3); }
   .ghost {
     position: absolute; box-sizing: border-box; border-radius: 6px; pointer-events: none; z-index: 3;
@@ -162,8 +164,14 @@
   }
   .stage-caption {
     position: absolute; left: 16px; bottom: 12px; right: 16px;
-    display: flex; justify-content: space-between; align-items: center; color: var(--text-2); font-size: 12px;
+    display: flex; justify-content: space-between; align-items: center; gap: 16px; color: var(--text-2); font-size: 12px;
   }
+  .stage-caption > span { flex: none; }
+  /* shown while a device is placed away from the others; opens Pairing */
+  .tip { all: unset; box-sizing: border-box; text-align: center; color: var(--text); cursor: pointer; }
+  .tip[hidden] { display: none; }
+  .tip:hover { text-decoration: underline; }
+  .tip:focus-visible { outline: 2px solid var(--indigo-soft); outline-offset: 2px; border-radius: 3px; }
 
   .status-line { display: flex; align-items: baseline; gap: 12px; margin: 18px 0 4px; }
   .status-line strong { font: 600 20px "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
@@ -269,7 +277,7 @@
     <div class="stage" id="stage">
       <div class="ghost" id="ghost" hidden></div>
       <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 6.2-6.4 2.2-2.2 6.4z" fill="#facc15" stroke="#3730a3" stroke-width="1.8" stroke-linejoin="round"/></svg>
-      <div class="stage-caption"><span id="edgeText"></span><span class="chip"><span class="dot" id="linkDot"></span><span id="linkText"></span></span></div>
+      <div class="stage-caption"><span id="edgeText"></span><button type="button" class="tip" id="unusedTip" hidden></button><span class="chip"><span class="dot" id="linkDot"></span><span id="linkText"></span></span></div>
     </div>
 
     <div class="status-line"><strong id="targetText"></strong></div>
@@ -441,7 +449,7 @@ const TEXT = {
     thisPc: "This PC", device: "Device", allDevices: "All devices",
     connected: "Connected", notConnected: "Not connected", offline: "offline", cancel: "Cancel",
     // Home
-    homeLede: "The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a device to put it where it sits on your desk. Drag an end of a yellow line to shorten where the pointer crosses. Point at the line between two devices to stop the pointer crossing there.",
+    homeLede: "The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a device to put it where it sits on your desk, or away from the others to keep the pointer off it. Drag an end of a yellow line to shorten where the pointer crosses. Point at the line between two devices to stop the pointer crossing there.",
     share: "Share keyboard and mouse", shareHint: "When off, the pointer stays on this PC.",
     autostart: "Start with Windows", autostartHint: "Runs in the notification area when you sign in.",
     switchNow: "Switch now", switchBtn: "Switch", switchHint: "Or press {keys}",
@@ -450,6 +458,8 @@ const TEXT = {
     paused: "Sharing is paused", controlling: "Controlling {name}", controllingPc: "Controlling this PC", theDevice: "the device",
     // Home: the arrangement
     stageEmpty: "Pair a device to place it here", stageDrag: "Drag a device to move it",
+    unusedTip: "Forget devices you don't use to keep the others responsive",
+    screenApartAria: "{name}, connected, but the pointer does not go there. Arrow keys move it.",
     screenTitle: "Drag to move. Arrow keys move it too.", screenPcAria: "{name}, this PC",
     screenOnAria: "{name}, connected. Arrow keys move it.", screenOffAria: "{name}, not connected. Arrow keys move it.",
     seamOn: "Let the pointer cross here", seamOff: "Stop the pointer crossing here",
@@ -475,7 +485,7 @@ const TEXT = {
     hkPress: "Press the new shortcut…", hkRecording: "Press the keys together. Esc cancels.", hkAddMod: "Add Ctrl, Alt, Shift or Win to the key.",
     // Pairing
     pairLedeNone: "Pair a device once; after that it connects by itself whenever Edgewalker runs.",
-    pairLedeSome: "Paired devices connect by themselves whenever Edgewalker runs. Arrange them on Home.",
+    pairLedeSome: "Paired devices connect by themselves and stay connected. Keep only the ones you use.",
     pairedNone: "No paired devices", pairedOne: "1 device paired", pairedMany: "{n} devices paired",
     classicOff: "Turn off classic Bluetooth services of newly paired devices", classicOffHint: "Windows may set up audio and other classic Bluetooth services for a device paired here. Edgewalker does not use them.",
     pairFirst: "Pair a device", pairAnother: "Pair another device",
@@ -503,7 +513,7 @@ const TEXT = {
     thisPc: "这台电脑", device: "设备", allDevices: "所有设备",
     connected: "已连接", notConnected: "未连接", offline: "未连接", cancel: "取消",
     // Home
-    homeLede: "两个屏幕相接的地方（黄线）就是指针通过的地方。把设备拖到它在桌上的实际位置；拖动黄线的一端，可以缩短指针能通过的范围；把指针移到两台设备之间的线上，可以禁止指针从那里通过。",
+    homeLede: "两个屏幕相接的地方（黄线）就是指针通过的地方。把设备拖到它在桌上的实际位置，拖离其他屏幕，指针就不会过去；拖动黄线的一端，可以缩短指针能通过的范围；把指针移到两台设备之间的线上，可以禁止指针从那里通过。",
     share: "共享键盘和鼠标", shareHint: "关闭后，指针只留在这台电脑上。",
     autostart: "开机时启动", autostartHint: "登录 Windows 后在通知区域运行。",
     switchNow: "立即切换", switchBtn: "切换", switchHint: "或按 {keys}",
@@ -512,6 +522,8 @@ const TEXT = {
     paused: "共享已暂停", controlling: "正在控制 {name}", controllingPc: "正在控制这台电脑", theDevice: "设备",
     // Home: the arrangement
     stageEmpty: "配对设备后可在这里排列", stageDrag: "拖动设备可调整位置",
+    unusedTip: "移除不用的设备，其他设备会更流畅",
+    screenApartAria: "{name}，已连接，但指针不会过去。按方向键移动。",
     screenTitle: "拖动可移动，也可以用方向键。", screenPcAria: "{name}，这台电脑",
     screenOnAria: "{name}，已连接。按方向键移动。", screenOffAria: "{name}，未连接。按方向键移动。",
     seamOn: "允许指针从这里通过", seamOff: "禁止指针从这里通过",
@@ -537,7 +549,7 @@ const TEXT = {
     hkPress: "请按新的快捷键…", hkRecording: "请同时按下这些键。按 Esc 取消。", hkAddMod: "请加上 Ctrl、Alt、Shift 或 Win。",
     // Pairing
     pairLedeNone: "设备只需配对一次，之后 Edgewalker 运行时会自动连接。",
-    pairLedeSome: "Edgewalker 运行时，已配对的设备会自动连接。可在“主页”排列它们的位置。",
+    pairLedeSome: "Edgewalker 运行时，已配对的设备会自动连接并一直保持，建议只保留在用的。",
     pairedNone: "没有已配对的设备", pairedOne: "已配对 1 台设备", pairedMany: "已配对 {n} 台设备",
     classicOff: "配对后关闭该设备在本机的经典蓝牙服务", classicOffHint: "Windows 可能会为在这里配对的设备装上音频等经典蓝牙服务，Edgewalker 用不到它们。",
     pairFirst: "配对设备", pairAnother: "配对另一台设备",
@@ -643,6 +655,21 @@ function snap(a, raw, others) {
     if (!best || d < best.d) best = { x, y, d };
   }
   return best;
+}
+// Dropped further than this (canvas px) from every other screen, a Mac stays
+// there on its own: still paired, but the pointer cannot reach it.
+const APART = 24;
+const isApart = (a, p, others) => others.every(b =>
+  Math.hypot(Math.max(0, b.x - p.x - a.w, p.x - b.x - b.w), Math.max(0, b.y - p.y - a.h, p.y - b.y - b.h)) * view.k > APART);
+// Where `a` dropped at `raw` ends up: on its own (not out of sight), or snapped.
+function placeFor(a, raw, others) {
+  if (!isApart(a, raw, others)) return snap(a, raw, others);
+  const keep = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  return {
+    x: keep(raw.x, Math.min(...others.map(b => b.x)) - a.w * 1.5, Math.max(...others.map(b => b.x + b.w)) + a.w * 0.5),
+    y: keep(raw.y, Math.min(...others.map(b => b.y)) - a.h * 1.5, Math.max(...others.map(b => b.y + b.h)) + a.h * 0.5),
+    apart: true,
+  };
 }
 // Is the edge between Macs `a` and `b` switched off?
 const isCut = (a, b) => (S.seamCuts || []).some(([x, y]) => (x === a && y === b) || (x === b && y === a));
@@ -777,9 +804,10 @@ function layout() {
     if (drag && drag.id === r.key) continue;
     el.classList.toggle("mac", !r.pc);
     el.classList.toggle("off", !r.online);
+    el.classList.toggle("apart", !!r.detached);
     el.innerHTML = `<b>${esc(r.name)}</b><small>${t(r.pc ? "thisPc" : r.online ? "connected" : "notConnected")}</small>`;
     el.title = r.pc ? "" : t("screenTitle");
-    el.setAttribute("aria-label", t(r.pc ? "screenPcAria" : r.online ? "screenOnAria" : "screenOffAria", { name: r.name }));
+    el.setAttribute("aria-label", t(r.pc ? "screenPcAria" : r.detached && r.online ? "screenApartAria" : r.online ? "screenOnAria" : "screenOffAria", { name: r.name }));
     setBox(el, r);
   }
   const focused = document.activeElement?.closest?.(".seam-group [data-focus]")?.dataset.focus; // redrawn below: keep focus
@@ -839,6 +867,10 @@ function layout() {
   c.hidden = !!drag;
   if (on) { c.style.left = px((on.x + on.w) * view.k + view.ox - 30); c.style.top = px(on.y * view.k + view.oy + 6); } // top-right corner, clear of the name
   $("edgeText").textContent = t(!(S.macs || []).length ? "stageEmpty" : "stageDrag");
+  // Every paired device keeps a link, so three or more get the hint as well.
+  const apart = (S.macs || []).some(m => m.detached), tip = $("unusedTip");
+  tip.hidden = !apart && (S.macs || []).length < 3;
+  tip.textContent = t("unusedTip");
   if (!st.classList.contains("ready")) requestAnimationFrame(() => requestAnimationFrame(() => st.classList.add("ready")));
 }
 window.addEventListener("resize", layout);
@@ -863,10 +895,11 @@ function moveDrag(e) {
   const sr = $("stage").getBoundingClientRect();
   const raw = { x: (e.clientX - sr.left - view.ox) / view.k - drag.gx, y: (e.clientY - sr.top - view.oy) / view.k - drag.gy };
   setBox(drag.el, { ...drag.r, ...raw });
-  drag.best = snap(drag.r, raw, others(drag.id));
-  const g = $("ghost");
-  g.hidden = !drag.best;
-  if (drag.best) setBox(g, { ...drag.r, ...drag.best });
+  drag.best = placeFor(drag.r, raw, others(drag.id));
+  const g = $("ghost"), apart = !!drag.best?.apart;
+  g.hidden = !drag.best || apart;
+  drag.el.classList.toggle("apart", apart);
+  if (!g.hidden) setBox(g, { ...drag.r, ...drag.best });
 }
 function endDrag(e) {
   if (!drag) return;
@@ -882,19 +915,21 @@ function endDrag(e) {
 }
 function moveMac(id, p) {
   const m = (S.macs || []).find(m => m.id === id);
-  if (m) { m.x = Math.round(p.x); m.y = Math.round(p.y); }
+  if (m) { m.x = Math.round(p.x); m.y = Math.round(p.y); m.detached = !!p.apart; }
   send("place", { key: id, value: { x: Math.round(p.x), y: Math.round(p.y) } });
 }
-// Keyboard: arrows move a focused Mac a quarter screen and snap.
+// Keyboard: arrows move a focused Mac a quarter screen and snap; past the
+// last place on that side it goes off on its own.
 function nudge(e) {
   const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
   if (!dir || drag) return;
   e.preventDefault();
   const id = e.currentTarget.dataset.id, r = screens().find(x => x.key === id);
-  for (let step = 1; step <= 8; step++) {
+  const along = p => (p.x - r.x) * dir[0] + (p.y - r.y) * dir[1];
+  for (const place of [snap, placeFor]) for (let step = 1; step <= 8; step++) {
     const raw = { x: r.x + dir[0] * r.w * 0.25 * step, y: r.y + dir[1] * r.h * 0.25 * step };
-    const b = snap(r, raw, others(id));
-    if (b && (Math.abs(b.x - r.x) > 0.5 || Math.abs(b.y - r.y) > 0.5)) { moveMac(id, b); layout(); els.get(id)?.focus(); return; }
+    const b = place(r, raw, others(id));
+    if (b && along(b) > 0.5) { moveMac(id, b); layout(); els.get(id)?.focus(); return; }
   }
 }
 
@@ -925,7 +960,7 @@ function render(s) {
     : s.target === "remote" ? t("controlling", { name: (s.macs || []).find(m => m.active)?.name ?? t("theDevice") }) : t("controllingPc");
   $("switchHint").innerHTML = t("switchHint", { keys: kbd(s.switchHotkey) });
   $("enabled").setAttribute("aria-checked", s.enabled);
-  $("switchNow").disabled = !s.connected || !s.enabled;
+  $("switchNow").disabled = !s.enabled || !(s.macs || []).some(m => m.online && !m.detached);
 
   if (document.activeElement !== $("interval")) $("interval").value = s.intervalMs;
   $("intervalRange").value = s.intervalMs;
@@ -950,6 +985,7 @@ function render(s) {
 
 // controls
 $("enabled").onclick = () => send("set", { key: "enabled", value: !(S && S.enabled) });
+$("unusedTip").onclick = () => show("pairing");
 $("switchNow").onclick = () => send("switch");
 $("language").onchange = e => send("set", { key: "language", value: e.target.value });
 $("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });

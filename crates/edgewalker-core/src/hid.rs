@@ -11,11 +11,13 @@
 //! The report descriptor was written from the USB HID 1.11 spec and HID Usage
 //! Tables; the keyboard part follows the boot-keyboard layout.
 
+use crate::keymap::media;
 use crate::receiver::{Bounds, Inject};
 
 pub const KEYBOARD_REPORT_ID: u8 = 1;
 pub const MOUSE_ABS_REPORT_ID: u8 = 2;
 pub const MOUSE_REL_REPORT_ID: u8 = 3;
+pub const CONSUMER_REPORT_ID: u8 = 4;
 pub const ABS_MAX: u16 = 32767;
 
 /// bcdHID 1.11, country 0, flags RemoteWake | NormallyConnectable.
@@ -64,6 +66,15 @@ const REL_MOUSE: &[u8] = &[
     0xC0, 0xC0,
 ];
 
+#[rustfmt::skip]
+const CONSUMER: &[u8] = &[
+    // ---- Consumer control, report 4: one 16-bit usage (media keys) ----
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, CONSUMER_REPORT_ID,
+    0x15, 0x00, 0x26, 0xFF, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03,
+    0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
+    0xC0,
+];
+
 /// The HID report descriptor for a pointer mode. `AbsoluteOnly` declares a
 /// single (absolute) mouse so buttons, wheel and motion all come from one
 /// device; the other modes declare both an absolute and a relative mouse.
@@ -72,6 +83,7 @@ pub fn report_map(mode: PointerMode) -> Vec<u8> {
     if mode != PointerMode::AbsoluteOnly {
         v.extend_from_slice(REL_MOUSE);
     }
+    v.extend_from_slice(CONSUMER);
     v
 }
 
@@ -95,6 +107,8 @@ pub enum Report {
     MouseAbs([u8; 7]),
     /// 7 bytes: buttons, dX lo/hi, dY lo/hi, wheel, pan.
     MouseRel([u8; 7]),
+    /// 2 bytes: Consumer usage of the media key held, 0 = none.
+    Consumer([u8; 2]),
 }
 
 /// Converts receiver-model injections into HID reports.
@@ -102,6 +116,11 @@ pub struct HidState {
     mode: PointerMode,
     bounds: Bounds,
     keys: Vec<u8>,
+    /// Media keys held (`keymap::media` codes); the last one is reported.
+    media: Vec<u8>,
+    /// The device takes the Consumer report. Without it the volume keys go
+    /// out as keyboard usages and the other media keys not at all.
+    consumer: bool,
     modifiers: u8,
     buttons: u8,
     pos: (f64, f64),
@@ -115,7 +134,7 @@ pub struct HidState {
 impl HidState {
     pub fn new(mode: PointerMode, bounds: Bounds, invert_wheel: bool) -> HidState {
         let c = (bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0);
-        HidState { mode, bounds, keys: Vec::new(), modifiers: 0, buttons: 0, pos: c, rel_sent: c, wheel_acc: (0, 0), invert_wheel, overflow: 0 }
+        HidState { mode, bounds, keys: Vec::new(), media: Vec::new(), consumer: true, modifiers: 0, buttons: 0, pos: c, rel_sent: c, wheel_acc: (0, 0), invert_wheel, overflow: 0 }
     }
 
     /// Another computer gets the reports now: its screen and wheel setting.
@@ -124,8 +143,16 @@ impl HidState {
         self.invert_wheel = invert_wheel;
     }
 
+    pub fn set_consumer(&mut self, on: bool) {
+        self.consumer = on;
+    }
+
     pub fn mode(&self) -> PointerMode {
         self.mode
+    }
+
+    fn consumer(&self) -> Report {
+        Report::Consumer(self.media.last().and_then(|c| media::consumer_usage(*c)).unwrap_or(0).to_le_bytes())
     }
 
     fn keyboard(&self) -> Report {
@@ -228,6 +255,20 @@ impl HidState {
                 if repeat {
                     return None; // a HID host auto-repeats held keys itself
                 }
+                let mut usage = usage;
+                if media::consumer_usage(usage).is_some() {
+                    if down && self.consumer {
+                        self.media.push(usage);
+                        return Some(self.consumer());
+                    }
+                    // Released the way it was pressed, even if `consumer`
+                    // changed meanwhile.
+                    if self.media.contains(&usage) {
+                        self.media.retain(|c| *c != usage);
+                        return Some(self.consumer());
+                    }
+                    usage = media::keyboard_usage(usage)?;
+                }
                 if (0xE0..=0xE7).contains(&usage) {
                     self.modifiers = mods;
                 } else if down {
@@ -254,10 +295,11 @@ impl HidState {
     /// Reports that put the host in a clean state (nothing pressed).
     pub fn release_all(&mut self) -> Vec<Report> {
         self.keys.clear();
+        self.media.clear();
         self.modifiers = 0;
         self.buttons = 0;
         let m = if self.mode == PointerMode::AbsoluteOnly { self.mouse(0, 0) } else { self.buttons_wheel(0, 0) };
-        vec![self.keyboard(), m]
+        vec![self.keyboard(), m, self.consumer()]
     }
 }
 
@@ -307,8 +349,10 @@ mod tests {
         assert_eq!(b[&KEYBOARD_REPORT_ID], 8 * 8);
         assert_eq!(b[&MOUSE_ABS_REPORT_ID], 7 * 8);
         assert_eq!(b[&MOUSE_REL_REPORT_ID], 7 * 8);
+        assert_eq!(b[&CONSUMER_REPORT_ID], 2 * 8);
         let b = input_bits(&report_map(PointerMode::AbsoluteOnly));
-        assert_eq!(b.len(), 2, "keyboard + one mouse");
+        assert_eq!(b.len(), 3, "keyboard, one mouse, media keys");
+        assert_eq!(b[&CONSUMER_REPORT_ID], 2 * 8);
         assert_eq!(b[&MOUSE_ABS_REPORT_ID], 7 * 8);
     }
 
@@ -357,6 +401,27 @@ mod tests {
         assert_eq!(h.apply(Inject::Key { usage: 0x30, down: false, repeat: false, mods: 1 << 3 }), None);
         let r = h.release_all();
         assert_eq!(r[0], Report::Keyboard([0; 8]));
+    }
+
+    #[test]
+    fn media_keys_use_the_consumer_report() {
+        let code = |vk| media::from_vk(vk).unwrap();
+        let (up, play) = (code(0xAF), code(0xB3)); // volume up, play/pause
+        let key = |usage, down| Inject::Key { usage, down, repeat: false, mods: 0 };
+        let mut h = HidState::new(PointerMode::AbsoluteOnly, B, false);
+        assert_eq!(h.apply(key(play, true)), Some(Report::Consumer([0xCD, 0])));
+        assert_eq!(h.apply(key(up, true)), Some(Report::Consumer([0xE9, 0])));
+        assert_eq!(h.apply(key(up, false)), Some(Report::Consumer([0xCD, 0])), "the other one is still held");
+        assert_eq!(h.apply(key(play, false)), Some(Report::Consumer([0, 0])));
+        // a device that does not take the report: volume as keyboard keys
+        h.set_consumer(false);
+        assert_eq!(h.apply(key(play, true)), None);
+        assert_eq!(h.apply(key(play, false)), None);
+        assert_eq!(h.apply(key(up, true)), Some(Report::Keyboard([0, 0, 0x80, 0, 0, 0, 0, 0])));
+        h.set_consumer(true);
+        assert_eq!(h.apply(key(up, false)), Some(Report::Keyboard([0; 8])));
+        h.apply(key(up, true));
+        assert_eq!(h.release_all().last(), Some(&Report::Consumer([0, 0])));
     }
 
     /// Router -> in-process receiver model -> HID reports, as the

@@ -120,6 +120,8 @@ struct Chars {
     mouse_abs: GattLocalCharacteristic,
     /// Absent in `AbsoluteOnly` mode (single-mouse report map).
     mouse_rel: Option<GattLocalCharacteristic>,
+    /// Media keys. A device paired before 0.29 may not subscribe to it.
+    consumer: GattLocalCharacteristic,
 }
 
 fn e(step: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -264,7 +266,7 @@ struct Published {
     quiet_params: GattServiceProviderAdvertisingParameters,
     _battery: Option<Provider>,
     chars: Chars,
-    last: [Arc<Mutex<Vec<u8>>>; 3],
+    last: [Arc<Mutex<Vec<u8>>>; 4],
     /// Device id of the adapter it was published on.
     adapter: Option<String>,
 }
@@ -339,9 +341,11 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
     let (mouse_rel, lr) = if p.pointer_mode == PointerMode::AbsoluteOnly {
         (None, Arc::new(Mutex::new(vec![0u8; 7])))
     } else {
-        let (c, l) = input_report(&svc, hid::MOUSE_REL_REPORT_ID, 7, prot, dirty)?;
+        let (c, l) = input_report(&svc, hid::MOUSE_REL_REPORT_ID, 7, prot, dirty.clone())?;
         (Some(c), l)
     };
+    // Last, so the others keep their place for devices paired before.
+    let (consumer, lc) = input_report(&svc, hid::CONSUMER_REPORT_ID, 2, prot, dirty)?;
     log(format!("report map: {:?} layout, {} bytes", p.pointer_mode, hid::report_map(p.pointer_mode).len()));
 
     // Battery service: some hosts expect it next to HID.
@@ -411,8 +415,8 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
         params: ap,
         quiet_params,
         _battery: battery.ok(),
-        chars: Chars { keyboard, mouse_abs, mouse_rel },
-        last: [lk, la, lr],
+        chars: Chars { keyboard, mouse_abs, mouse_rel, consumer },
+        last: [lk, la, lr, lc],
         adapter: adapter.DeviceId().ok().map(|i| i.to_string()),
     })
 }
@@ -1435,6 +1439,9 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let mut last_done: Option<Instant> = None;
     let (mut st_done_n, mut st_done_gaps) = (0u64, 0u64);
     let mut clients: Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> = None;
+    // The active device's subscription for media keys, if it has one.
+    let mut media_client: Option<GattSubscribedClient> = None;
+    let mut no_media_logged: std::collections::HashSet<String> = Default::default();
     // Which HOST_PARAMS generation the active computer's model uses.
     let mut params_gen = u64::MAX;
 
@@ -1446,10 +1453,11 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 Some(c) => (c, b.to_vec(), 2),
                 None => return,
             },
+            Report::Consumer(b) => (&pubd.chars.consumer, b.to_vec(), 3),
         };
         *pubd.last[slot].lock().unwrap() = bytes.clone();
         match to_buffer(&bytes).and_then(|buf| c.NotifyValueForSubscribedClientAsync(&buf, client)) {
-            Ok(op) => inflight.push_back((op, Instant::now(), matches!(r, Report::Keyboard(_)))),
+            Ok(op) => inflight.push_back((op, Instant::now(), matches!(r, Report::Keyboard(_) | Report::Consumer(_)))),
             Err(_) => *errs += 1,
         }
     };
@@ -1878,6 +1886,11 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 recheck_at = Some(recheck_at.map_or(due, |t| t.min(due)));
                 continue;
             }
+            media_client = host_client(&pubd.chars.consumer, &Some(host_id.clone())).map(|c| c.0);
+            hid.set_consumer(media_client.is_some());
+            if media_client.is_none() && no_media_logged.insert(host_id.clone()) {
+                log(format!("{} does not take the media key report: only its volume keys may work until it is paired again", addr_tail(&host_id)));
+            }
         }
         let (kb_client, rel_client, abs_client) = clients.clone().unwrap();
         // Follow the live connection interval: queuing faster than the link
@@ -2013,6 +2026,10 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 if let Some(r) = hid.apply(i) {
                     let client = match r {
                         Report::Keyboard(_) => &kb_client,
+                        Report::Consumer(_) => match &media_client {
+                            Some(c) => c,
+                            None => continue,
+                        },
                         Report::MouseRel(_) => match &rel_client {
                             Some(c) => c,
                             None => continue,
@@ -2026,7 +2043,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     if matches!(r, Report::MouseAbs(_)) || matches!(m, Msg::MouseMove { .. }) {
                         st_motion += 1;
                     }
-                    if matches!(r, Report::Keyboard(_)) {
+                    if matches!(r, Report::Keyboard(_) | Report::Consumer(_)) {
                         if let Some(t) = KEY_HOOK_AT.lock().ok().and_then(|g| *g) {
                             let ms = t.elapsed().as_secs_f64() * 1000.0;
                             st_keys += 1;

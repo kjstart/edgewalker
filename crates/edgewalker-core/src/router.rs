@@ -240,12 +240,14 @@ impl Router {
     }
 
     /// Device for the switch hotkey: the last one used, else the first online.
+    /// Not one that was dragged away from the other screens.
     fn hotkey_screen(&self) -> Option<usize> {
         let l = &self.cfg.layout;
-        if self.last_remote != PC && l.online(self.last_remote) {
+        let ok = |i: usize| l.online(i) && !l.detached(i);
+        if self.last_remote != PC && ok(self.last_remote) {
             return Some(self.last_remote);
         }
-        (1..l.screens.len()).find(|i| l.online(*i))
+        (1..l.screens.len()).find(|i| ok(*i))
     }
 
     fn hotkey_remote(&mut self, now_ms: u64, d: &mut Decision) {
@@ -904,6 +906,24 @@ mod tests {
         let d = r.handle(Input::RemoteReturned { edge: Edge::Left, pos: 32768 }, 1400);
         assert_eq!(r.target(), Target::Local);
         assert!(d.actions.iter().any(|a| matches!(a, Action::ShowCursorAt { x: 1917, y } if (*y - 450).abs() <= 1)));
+    }
+
+    /// A device dragged away from the others stays paired and online, but
+    /// neither the edge nor the hotkey leads to it.
+    #[test]
+    fn detached_device_gets_no_input() {
+        let mut r = three_devices();
+        r.cfg.layout.screens[1].rect.x += 600.0; // clear of the PC and of C
+        r.cfg.layout.screens[2].rect.x += 600.0; // B still touches A
+        r.handle(Input::MouseMove { x: 1000, y: 450 }, 1000);
+        assert!(!r.handle(Input::MouseMove { x: 1919, y: 450 }, 1000).swallow);
+        assert_eq!(r.target(), Target::Local);
+        r.handle(Input::Toggle, 1100);
+        assert_eq!(r.remote_screen(), Some(3), "the hotkey takes the one that is attached");
+        r.handle(Input::Toggle, 1200);
+        r.cfg.layout.screens[3].rect.y -= 200.0;
+        r.handle(Input::Toggle, 1300);
+        assert_eq!(r.target(), Target::Local, "nothing attached: stay here");
     }
 
     /// The router (PC side) and the receiver model (device side) keep to a

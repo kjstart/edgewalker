@@ -336,12 +336,22 @@ impl Layout {
     /// Indices of devices the pointer cannot reach from the PC (through any
     /// chain of shared edges, ignoring who is online).
     pub fn unreachable(&self) -> Vec<usize> {
+        self.not_linked(|i, j| !self.exits(i, |k| k == j).is_empty())
+    }
+
+    /// True for a device placed away from the others: no chain of touching
+    /// screens (switched-off crossings count as touching) leads to the PC.
+    pub fn detached(&self, i: usize) -> bool {
+        self.not_linked(|i, j| self.touching(i, j)).contains(&i)
+    }
+
+    fn not_linked(&self, link: impl Fn(usize, usize) -> bool) -> Vec<usize> {
         let mut seen = vec![false; self.screens.len()];
         let mut stack = vec![PC];
         seen[PC] = true;
         while let Some(i) = stack.pop() {
             for j in 0..self.screens.len() {
-                if !seen[j] && !self.exits(i, |k| k == j).is_empty() {
+                if !seen[j] && link(i, j) {
                     seen[j] = true;
                     stack.push(j);
                 }
@@ -451,6 +461,10 @@ mod tests {
         assert!(l.neighbor(1, Edge::Right, 700.0).is_none());
         assert!(l.exits(2, |k| k == 1).is_empty());
         assert_eq!(l.unreachable(), vec![2]);
+        assert!(!l.detached(2), "touches, only switched off");
+        let mut away = l.clone();
+        away.screens[2].rect.x += 300.0;
+        assert!(away.detached(2) && !away.detached(1) && !away.detached(PC));
         l.cut.clear();
         crosses_only(&l, 1, Edge::Right, 2, 600.0, 750.0);
     }

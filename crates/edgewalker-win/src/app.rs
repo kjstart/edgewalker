@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use edgewalker_core::config::{Language, ModifierPreset, Settings};
-use edgewalker_core::keymap::{hid_to_win_scancode, win_scancode_to_hid};
+use edgewalker_core::keymap::{hid_to_win_scancode, media, win_scancode_to_hid};
 use edgewalker_core::protocol::{Edge, KeyAction, Msg};
 use edgewalker_core::router::{Action, Decision, Input, Rect, Router, Target};
 use windows::core::{w, PCWSTR};
@@ -83,6 +83,7 @@ struct WinApp {
     hook_suspect: u32,
     deferred: VecDeque<Action>,
     unmapped_keys: u64,
+    unmapped_seen: Vec<u32>,
     hook_calls: u64,
     hook_slow: u64,
     hook_max_us: u64,
@@ -141,14 +142,19 @@ pub fn restore_cursor() {
 // ---------------------------------------------------------------- injection
 
 fn inject_key_up(usage: u8) {
-    let Some((sc, ext)) = hid_to_win_scancode(usage) else { return };
-    let mut flags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
-    if ext {
+    let (vk, sc, mut flags) = if let Some(vk) = media::to_vk(usage) {
+        (vk, 0, KEYEVENTF_KEYUP)
+    } else if let Some((sc, ext)) = hid_to_win_scancode(usage) {
+        (0, sc, KEYEVENTF_KEYUP | KEYEVENTF_SCANCODE | if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) })
+    } else {
+        return;
+    };
+    if vk != 0 {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     let i = INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: sc, dwFlags: flags, time: 0, dwExtraInfo: MAGIC } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: sc, dwFlags: flags, time: 0, dwExtraInfo: MAGIC } },
     };
     unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
 }
@@ -281,6 +287,11 @@ fn key_usage(kb: &KBDLLHOOKSTRUCT) -> Option<u8> {
         VK_NUMLOCK => return Some(0x53),
         _ => {}
     }
+    // Before the scancode: it is often 0 for these, or one that would be
+    // taken for a letter below.
+    if let Some(m) = media::from_vk(kb.vkCode as u16) {
+        return Some(m);
+    }
     let ext = kb.flags.0 & LLKHF_EXTENDED.0 != 0;
     win_scancode_to_hid(kb.scanCode as u16, ext).or_else(|| if ext { win_scancode_to_hid(kb.scanCode as u16, false) } else { None })
 }
@@ -332,6 +343,11 @@ unsafe fn keyboard_proc_inner(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
                     let remote = a.router.target() == Target::Remote;
                     if remote {
                         a.unmapped_keys += 1;
+                        // Once per key: tells which special key is missing.
+                        if !up && !a.unmapped_seen.contains(&kb.vkCode) {
+                            a.unmapped_seen.push(kb.vkCode);
+                            log(format!("key without a counterpart on the device: virtual key {:#04x}, scancode {:#04x}, flags {:#04x}", kb.vkCode, kb.scanCode, kb.flags.0));
+                        }
                     }
                     remote
                 })
@@ -664,8 +680,10 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "macs": s.hosts().iter().map(|id| {
                 let h = a.hosts.iter().find(|h| h.id == *id);
                 let l = a.router.layout();
-                let r = l.index_of(id).map(|i| l.screens[i].rect);
+                let i = l.index_of(id);
+                let r = i.map(|i| l.screens[i].rect);
                 serde_json::json!({
+                    "detached": i.is_some_and(|i| l.detached(i)),
                     "x": r.map(|r| r.x), "y": r.map(|r| r.y), "w": r.map(|r| r.w), "h": r.map(|r| r.h),
                     "kind": if s.host(id).kind == edgewalker_core::config::HostKind::Windows { "windows" } else { "mac" },
                     "width": s.host(id).width,
@@ -1495,6 +1513,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             hook_suspect: 0,
             deferred: VecDeque::new(),
             unmapped_keys: 0,
+            unmapped_seen: Vec::new(),
             hook_calls: 0,
             hook_slow: 0,
             hook_max_us: 0,

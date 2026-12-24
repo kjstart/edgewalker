@@ -12,6 +12,7 @@ The PC presents itself as an ordinary Bluetooth keyboard and mouse, so **nothing
 - No driver, nothing to install on the other device
 - Works with any keyboard and mouse on the PC, wired or 2.4 GHz wireless: a keyboard that cannot connect to a phone by itself can type on it
 - Several devices at once, arranged like displays
+- Volume, play/pause and track keys work on the device too
 - English and Simplified Chinese, following the Windows display language
 
 Only keyboard and mouse are shared: no clipboard, files, screen or audio.
@@ -51,6 +52,7 @@ An iPhone works: typing as it is, and the pointer once *AssistiveTouch* is on (S
 | Pause / resume | Home › *Share keyboard and mouse* |
 | Start with Windows | Home › *Start with Windows* |
 | Arrange the screens | Home: drag a device to where it sits on your desk |
+| Keep the pointer off a device that stays connected | Home: drag it away from the other screens; drag it back to use it again |
 | Limit where the pointer crosses | Home: drag an end of a yellow line; double-click it to restore |
 | Alt/Win as ⌘/⌥ | Keyboard page |
 | Change the shortcuts | Keyboard page › *Change* |

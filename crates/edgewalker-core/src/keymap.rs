@@ -30,6 +30,60 @@ pub mod usage {
     }
 }
 
+/// Media and browser keys (volume, play, back...). They are not on the HID
+/// keyboard page but on the Consumer page, with 16-bit usages. Inside the app
+/// they travel like other keys, as codes from the unassigned end of the
+/// keyboard page (0xE8 up); `hid` turns those into Consumer usages.
+pub mod media {
+    /// Code of the first one; the others follow in the order of `KEYS`.
+    pub const FIRST: u8 = 0xE8;
+    /// Windows virtual key of the first one (VK_BROWSER_BACK).
+    const FIRST_VK: u16 = 0xA6;
+    /// Consumer usages in the order of the Windows virtual keys 0xA6..=0xB7.
+    const KEYS: [u16; 18] = [
+        0x224, // browser back
+        0x225, // forward
+        0x227, // refresh
+        0x226, // stop
+        0x221, // search
+        0x22A, // favorites
+        0x223, // home
+        0x0E2, // mute
+        0x0EA, // volume down
+        0x0E9, // volume up
+        0x0B5, // next track
+        0x0B6, // previous track
+        0x0B7, // stop
+        0x0CD, // play/pause
+        0x18A, // mail
+        0x183, // media player
+        0x194, // my computer
+        0x192, // calculator
+    ];
+
+    /// Windows sends these keys with a virtual key but often no scancode.
+    pub fn from_vk(vk: u16) -> Option<u8> {
+        let i = vk.checked_sub(FIRST_VK)?;
+        ((i as usize) < KEYS.len()).then(|| FIRST + i as u8)
+    }
+    pub fn to_vk(code: u8) -> Option<u16> {
+        consumer_usage(code).map(|_| FIRST_VK + (code - FIRST) as u16)
+    }
+    pub fn consumer_usage(code: u8) -> Option<u16> {
+        KEYS.get(code.checked_sub(FIRST)? as usize).copied()
+    }
+    /// The same key on the keyboard page, for a device that does not take the
+    /// Consumer report. Only the volume keys have one.
+    pub fn keyboard_usage(code: u8) -> Option<u8> {
+        match consumer_usage(code)? {
+            0x0E2 => Some(0x7F),
+            0x0E9 => Some(0x80),
+            0x0EA => Some(0x81),
+            _ => None,
+        }
+    }
+}
+
 /// Windows scancode set 1 (as in KBDLLHOOKSTRUCT.scanCode + LLKHF_EXTENDED)
 /// to HID usage. Pause and NumLock share scancode 0x45 and must be
 /// disambiguated by the caller from the virtual key.
@@ -293,6 +347,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn media_keys() {
+        let usage = |vk| media::from_vk(vk).and_then(media::consumer_usage);
+        assert_eq!(usage(0xA6), Some(0x224)); // VK_BROWSER_BACK
+        assert_eq!(usage(0xAD), Some(0xE2)); // VK_VOLUME_MUTE
+        assert_eq!(usage(0xAE), Some(0xEA)); // VK_VOLUME_DOWN
+        assert_eq!(usage(0xAF), Some(0xE9)); // VK_VOLUME_UP
+        assert_eq!(usage(0xB0), Some(0xB5)); // VK_MEDIA_NEXT_TRACK
+        assert_eq!(usage(0xB1), Some(0xB6)); // VK_MEDIA_PREV_TRACK
+        assert_eq!(usage(0xB3), Some(0xCD)); // VK_MEDIA_PLAY_PAUSE
+        assert_eq!(usage(0xB7), Some(0x192)); // VK_LAUNCH_APP2
+        assert_eq!((usage(0xA5), usage(0xB8)), (None, None));
+        for vk in 0xA6..=0xB7 {
+            let c = media::from_vk(vk).unwrap();
+            assert_eq!(media::to_vk(c), Some(vk));
+            assert!(!usage::is_modifier(c) && hid_to_win_scancode(c).is_none(), "no clash with a real key");
+        }
+        assert_eq!(media::to_vk(usage::RIGHT_GUI), None);
     }
 
     #[test]

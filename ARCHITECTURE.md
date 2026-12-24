@@ -25,12 +25,14 @@ Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidSt
 
 - Pointer positions are absolute, so the model stays exact while only the PC moves the device's pointer. When the model reaches an exit edge, the router moves the pointer to the PC or the next device.
 - The default `absolute_only` report map has no relative mouse: macOS ignores buttons in absolute reports when there is one.
+- Media keys have no usable scancode: they are recognized by virtual key and sent in their own Consumer report (`keymap::media`). A device that does not subscribe to it gets the volume keys as keyboard usages.
 - The link is encrypted and bonded. Only paired devices are served, and only the one with the pointer gets reports.
 - While a device has the pointer, the Windows cursor is parked and hidden. A held button blocks crossing. Held keys are released on the old computer when switching.
 
 ## Screen layout
 
 - The PC and each device are rectangles in one plane. Two screens connect where their edges touch and overlap.
+- A device that touches no chain of screens to the PC is out of reach (`Layout::detached`): it stays paired and connected, but neither an edge nor the switch shortcut leads to it.
 - A crossing between two devices can be switched off (`seam_cuts`); any crossing can be shortened (`seam_ranges`). Both are dropped when the screens no longer touch.
 - Router and device model both use `Layout::crossing`, so they agree on where the pointer may leave.
 
