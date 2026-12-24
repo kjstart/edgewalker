@@ -38,6 +38,7 @@ const WM_APP_DEFERRED: u32 = WM_APP + 3;
 const WM_APP_GUIDE: u32 = WM_APP + 5;
 const TIMER_WATCHDOG: usize = 1;
 const WTS_SESSION_LOCK: u32 = 7;
+const WTS_SESSION_UNLOCK: u32 = 8;
 const PBT_APMSUSPEND: u32 = 4;
 
 const ID_ENABLE: usize = 100;
@@ -699,6 +700,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "panicHotkey": s.panic_hotkey,
             "logPath": crate::logfile::path().display().to_string(),
             "autostart": autostart_enabled(),
+            "disableClassic": s.disable_classic_services,
         })
     })
 }
@@ -773,6 +775,13 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             if let Some(on) = flag {
                 set_autostart(on);
             }
+        }
+        ("set", Some("disableClassic")) => {
+            let Some(on) = flag else { return };
+            with_app(|a| {
+                a.settings.disable_classic_services = on;
+                save_settings(a);
+            });
         }
         ("recordHotkeys", _) => {
             RECORDING_HOTKEY.store(flag.unwrap_or(false), Ordering::SeqCst);
@@ -1147,6 +1156,9 @@ fn on_link_event(ev: LinkEvent) {
         LinkEvent::Msg(_) => {}
         LinkEvent::HidPaired(id) => {
             let id_for_name = id.clone();
+            if with_app(|a| a.settings.disable_classic_services).unwrap_or(false) {
+                crate::classic::disable_after_pairing(&id);
+            }
             let r = with_app(|a| {
                 a.settings.add_host(id);
                 a.settings.save(&crate::config::path())
@@ -1263,8 +1275,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         WM_WTSSESSION_CHANGE if wparam.0 as u32 == WTS_SESSION_LOCK => {
-            log("session locked: forcing local input");
-            route(Input::ForceLocal, false);
+            log("session locked: input stays on this PC until it is unlocked");
+            route(Input::Locked(true), false);
+            LRESULT(0)
+        }
+        WM_WTSSESSION_CHANGE if wparam.0 as u32 == WTS_SESSION_UNLOCK => {
+            log("session unlocked");
+            route(Input::Locked(false), false);
             LRESULT(0)
         }
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMSUSPEND => {

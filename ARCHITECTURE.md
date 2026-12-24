@@ -15,6 +15,7 @@ The PC is a Bluetooth LE HID-over-GATT peripheral. The device pairs with it like
 
 - `app`: keyboard and mouse hooks, cursor, tray. `ui`: WebView2 window (`ui/index.html`, compiled in, no network).
 - `hogp`: GATT server and pacing, on its own thread. `recovery`: when to publish the service again.
+- `classic`: switches off the classic services Windows sets up for a newly paired device (`disable_classic_services`, on by default).
 - `link`: events from the HID thread. `i18n`: languages. `config`, `logfile`: files in `%APPDATA%\Edgewalker`.
 - `selftest`: runs the hooks against a simulated device. It moves the real cursor.
 
@@ -44,7 +45,7 @@ Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidSt
 
 ## Recovery
 
-- Device disconnects, session locks or PC sleeps: input returns to the PC and held keys are released.
+- Device disconnects, session locks or PC sleeps: input returns to the PC and held keys are released. A locked PC keeps the input until it is unlocked.
 - Adapter unplugged or missing at start: the service is published again when an adapter is there, with retries after 1 to 10 s. The app never resets the adapter: that made things worse.
 - Adapter hangs: often the only sign is an entry in the Windows System event log, so `adapter_watch` subscribes to it and the app asks the user to replug the adapter.
 - While every paired device is connected and pairing is off, the advertisement is neither connectable nor discoverable (`advertise`); `advertise_when_connected: true` in the settings file keeps it on.

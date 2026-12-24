@@ -97,6 +97,9 @@ pub enum Input {
     Toggle,
     /// Force local input without pausing (session lock, suspend, lost hook).
     ForceLocal,
+    /// The PC was locked or unlocked. A locked PC keeps the input: its lock
+    /// screen passes on pointer moves but no keys.
+    Locked(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +151,7 @@ pub struct Router {
     screen: Rect,
     target: Target,
     enabled: bool,
+    locked: bool,
     accepting: Option<bool>, // None = link down
     keys: HashMap<u8, Delivered>,
     buttons: HashMap<u8, Delivered>,
@@ -179,6 +183,7 @@ impl Router {
             screen,
             target: Target::Local,
             enabled: true,
+            locked: false,
             accepting: None,
             keys: HashMap::new(),
             buttons: HashMap::new(),
@@ -231,7 +236,7 @@ impl Router {
     }
 
     fn can_go_remote(&self) -> bool {
-        self.enabled && self.accepting == Some(true) && self.target == Target::Local
+        self.enabled && !self.locked && self.accepting == Some(true) && self.target == Target::Local
     }
 
     /// Device for the switch hotkey: the last one used, else the first online.
@@ -301,6 +306,12 @@ impl Router {
             },
             Input::ForceLocal => {
                 if self.target == Target::Remote {
+                    self.go_local(None, Reason::Disabled, now_ms, &mut d);
+                }
+            }
+            Input::Locked(on) => {
+                self.locked = on;
+                if on && self.target == Target::Remote {
                     self.go_local(None, Reason::Disabled, now_ms, &mut d);
                 }
             }
@@ -747,6 +758,25 @@ mod tests {
         let d = key(&mut r, u::SPACE, KeyAction::Down);
         assert_eq!(r.target(), Target::Local);
         assert!(d.actions.contains(&Action::ShowCursorAt { x: 300, y: 200 }));
+    }
+
+    #[test]
+    fn locked_pc_keeps_the_input() {
+        let mut r = router();
+        r.handle(Input::Toggle, 0);
+        assert_eq!(r.target(), Target::Remote);
+        r.handle(Input::Locked(true), 100);
+        assert_eq!(r.target(), Target::Local, "locking takes the input back");
+        r.handle(Input::Toggle, 1000);
+        assert_eq!(r.target(), Target::Local, "hotkey does nothing while locked");
+        for x in [1900, 1919, 1919, 1919] {
+            r.handle(Input::MouseMove { x, y: 500 }, 2000);
+        }
+        assert_eq!(r.target(), Target::Local, "edge does nothing while locked");
+        r.handle(Input::Locked(false), 3000);
+        assert!(r.enabled());
+        r.handle(Input::Toggle, 4000);
+        assert_eq!(r.target(), Target::Remote, "works again after unlocking");
     }
 
     #[test]

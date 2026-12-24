@@ -142,6 +142,9 @@ pub struct Settings {
     /// advertise neither connectable nor discoverable while every paired
     /// device is connected.
     pub advertise_when_connected: bool,
+    /// Switch off the classic Bluetooth services Windows sets up for a newly
+    /// paired device.
+    pub disable_classic_services: bool,
 }
 
 impl Settings {
@@ -332,6 +335,7 @@ impl Default for Settings {
             seam_ranges: Vec::new(),
             language: Language::Auto,
             advertise_when_connected: false,
+            disable_classic_services: true,
         }
     }
 }
@@ -413,6 +417,8 @@ mod tests {
         let s3: Settings = serde_json::from_str(r#"{"remote_edge":"Left","identity_secret":"00","trusted_peer":null}"#).unwrap();
         assert_eq!(s3.remote_edge, Edge::Left);
         assert!(!s3.advertise_when_connected);
+        assert!(s3.disable_classic_services);
+        assert!(!serde_json::from_str::<Settings>(r#"{"disable_classic_services":false}"#).unwrap().disable_classic_services);
         assert!(serde_json::from_str::<Settings>(r#"{"advertise_when_connected":true}"#).unwrap().advertise_when_connected);
         // fields of removed features (0.16-0.18) do not stop a file from loading
         let s4: Settings = serde_json::from_str(r#"{"remote_edge":"Left","seam_cuts":[["a","b"]],"auto_reset_bluetooth":true,"idle_link_power_saving":true,"link_keepalive":true}"#).unwrap();

@@ -9,6 +9,8 @@ mod advertise;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod classic;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod hogp;
@@ -54,6 +56,7 @@ fn main() {
     let r = match cmd {
         "hid" => app::run_hid(args.get(1..).unwrap_or(&[])),
         "hid-publish-test" => hogp::publish_test(8),
+        "--classic-services" => classic::list_paired(),
         "selftest" => selftest::run(&args[1..]),
         _ => {
             eprintln!(
