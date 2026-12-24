@@ -406,6 +406,7 @@
     <p class="lede" style="margin-top:20px" data-i18n="aboutLede"></p>
     <div class="panel">
       <div class="row"><div class="label">© 2026 Alvin Liu<small data-i18n="license"></small></div><a href="#" id="site">alvinliu.com</a></div>
+      <div class="row"><div class="label"><span data-i18n="source"></span></div><a href="#" id="source">github.com/kjstart/edgewalker</a></div>
       <div class="row"><div class="label"><span data-i18n="logFile"></span><small id="logPath"></small></div><button class="btn" id="openLog" data-i18n="open"></button></div>
     </div>
   </section>
@@ -492,7 +493,7 @@ const TEXT = {
     nameTitle: "Name this device", nameBody: "Shown in Edgewalker only, to tell your devices apart.", nameAria: "Device name", later: "Later", save: "Save",
     // About
     version: "Version {v}", aboutLede: "Share this PC's keyboard and mouse with another device over Bluetooth. Nothing to install on the other side, no network needed.",
-    license: "Released under the MIT License.", logFile: "Log file", open: "Open",
+    license: "Released under the MIT License.", source: "Source code and updates", logFile: "Log file", open: "Open",
   },
   zh: {
     // navigation
@@ -554,7 +555,7 @@ const TEXT = {
     nameTitle: "为这台设备命名", nameBody: "仅在 Edgewalker 中显示，用来区分多台设备。", nameAria: "设备名称", later: "以后再说", save: "保存",
     // About
     version: "版本 {v}", aboutLede: "通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。对方无需安装任何软件，也不需要网络。",
-    license: "以 MIT 许可证发布。", logFile: "日志文件", open: "打开",
+    license: "以 MIT 许可证发布。", source: "源代码和更新", logFile: "日志文件", open: "打开",
   },
 };
 let LANG;
@@ -1126,6 +1127,7 @@ window.addEventListener("keyup", e => {
 }, true);
 window.addEventListener("blur", () => stopRecording());
 $("site").onclick = e => { e.preventDefault(); send("openSite"); };
+$("source").onclick = e => { e.preventDefault(); send("openSource"); };
 $("openLog").onclick = () => send("openLog");
 
 window.chrome?.webview?.addEventListener("message", e => {

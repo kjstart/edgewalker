@@ -135,7 +135,7 @@ pub struct Text {
     pub pair_steps: &'static str,
     pub forget_ask: &'static str,
     pub about_title: &'static str,
-    /// `{version}`, `{site}`
+    /// `{version}`, `{site}`, `{source}`
     pub about_body: &'static str,
     pub already_running: &'static str,
     /// `{error}`: the technical reason, in English
@@ -177,7 +177,7 @@ static EN: Text = Text {
         A notification appears here when the device is paired. Keep this window or not — pairing stays on for two minutes or until a device connects.",
     forget_ask: "Forget all paired devices?\n\nThis PC stops sending them keyboard and mouse input and removes them from Windows Bluetooth devices. Also remove this PC in the Bluetooth settings of each device (on a Mac: System Settings › Bluetooth › (i) › Forget This Device).",
     about_title: "About Edgewalker",
-    about_body: "Edgewalker {version}\n\nShare this PC's keyboard and mouse with another device over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{site}\n\nOpen the website?",
+    about_body: "Edgewalker {version}\n\nShare this PC's keyboard and mouse with another device over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{site}\n\nSource code and updates:\n{source}\n\nOpen the website?",
     already_running: "Edgewalker is already running. Use its icon in the notification area.",
     start_failed: "Edgewalker could not start:\n\n{error}\n\nIs Bluetooth on?",
     hotkeys_same: "The two shortcuts must be different.",
@@ -216,7 +216,7 @@ static ZH: Text = Text {
         配对成功后，这里会显示通知。可以关闭此窗口，配对会等待两分钟，或到有设备连接为止。",
     forget_ask: "要移除所有已配对的设备吗？\n\n这台电脑将不再向它们发送键盘和鼠标输入，并把它们从 Windows 的蓝牙设备中删除。还需要在每台设备的蓝牙设置中移除这台电脑（Mac 上：系统设置 › 蓝牙 › (i) › 忽略此设备）。",
     about_title: "关于 Edgewalker",
-    about_body: "Edgewalker {version}\n\n通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。\n\n© 2026 Alvin Liu。以 MIT 许可证发布。\n{site}\n\n要打开网站吗？",
+    about_body: "Edgewalker {version}\n\n通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。\n\n© 2026 Alvin Liu。以 MIT 许可证发布。\n{site}\n\n源代码和更新：\n{source}\n\n要打开网站吗？",
     already_running: "Edgewalker 已在运行，请使用通知区域中的图标。",
     start_failed: "Edgewalker 无法启动：\n\n{error}\n\n蓝牙打开了吗？",
     hotkeys_same: "两个快捷键不能相同。",
@@ -271,6 +271,7 @@ mod tests {
             ("{name}", (|t| t.pair_steps) as fn(&Text) -> &'static str),
             ("{version}", |t| t.about_body),
             ("{site}", |t| t.about_body),
+            ("{source}", |t| t.about_body),
             ("{error}", |t| t.start_failed),
         ] {
             for l in [Lang::En, Lang::Zh] {

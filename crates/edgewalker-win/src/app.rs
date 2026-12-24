@@ -892,8 +892,8 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
         ("openLog", _) => {
             on_command(ID_LOG);
         }
-        ("openSite", _) => {
-            let url = wide(WEBSITE);
+        ("openSite", _) | ("openSource", _) => {
+            let url = wide(if cmd == "openSource" { SOURCE } else { WEBSITE });
             unsafe {
                 ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL);
             }
@@ -904,10 +904,12 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
 }
 
 const WEBSITE: &str = "https://www.alvinliu.com";
+/// Source code and new versions.
+const SOURCE: &str = "https://github.com/kjstart/edgewalker";
 
 fn show_about() {
     let t = i18n::text();
-    let body = t.about_body.replace("{version}", edgewalker_core::APP_VERSION).replace("{site}", WEBSITE);
+    let body = t.about_body.replace("{version}", edgewalker_core::APP_VERSION).replace("{site}", WEBSITE).replace("{source}", SOURCE);
     let r = message_box(&body, t.about_title, MB_YESNO | MB_ICONINFORMATION);
     if r == IDYES {
         let url = wide(WEBSITE);
