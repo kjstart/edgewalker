@@ -11,7 +11,7 @@ use windows::Win32::Devices::Bluetooth::{
 use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, E_INVALIDARG};
 
 /// When to look for services, counted from the pairing.
-const ATTEMPTS: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(60)];
+const ATTEMPTS: [Duration; 4] = [Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(60), Duration::from_secs(120)];
 const MAX_SERVICES: usize = 1024;
 
 fn log(s: &str) {
