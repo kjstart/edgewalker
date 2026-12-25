@@ -129,8 +129,6 @@ pub struct HogpParams {
     pub require_encryption: bool,
     /// false: advertise neither connectable nor discoverable while every paired device is connected.
     pub advertise_when_connected: bool,
-    /// See `delivery`.
-    pub confirm_delivery: bool,
 }
 
 type Ev = Arc<dyn Fn(LinkEvent) + Send + Sync>;
@@ -142,7 +140,7 @@ struct Chars {
     mouse_rel: Option<GattLocalCharacteristic>,
     /// Media keys. A device paired before 0.29 may not subscribe to it.
     consumer: GattLocalCharacteristic,
-    /// Battery level the device confirms; only with `confirm_delivery`.
+    /// Battery level the device confirms (see `delivery`). None: no battery service.
     check: Option<GattLocalCharacteristic>,
 }
 
@@ -376,23 +374,19 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
         let provider = Provider(r.ServiceProvider().map_err(e("battery provider"))?);
         let bp = &provider.0;
         let bsvc = bp.Service().map_err(e("battery svc"))?;
-        let check = if p.confirm_delivery {
-            // Indicate alone: offered both, a device picks notifications,
-            // which it does not confirm.
-            let bp = chr_params(GattCharacteristicProperties::Read | GattCharacteristicProperties::Indicate, GattProtectionLevel::Plain).map_err(e("params"))?;
-            bp.SetStaticValue(&to_buffer(&[100]).map_err(e("buffer"))?).map_err(e("StaticValue"))?;
-            let c = create_chr(&bsvc, BATTERY_LEVEL, &bp, "battery level")?;
-            c.SubscribedClientsChanged(&TypedEventHandler::new(move |c: Ref<GattLocalCharacteristic>, _| {
+        // Published even while `CONFIRM` is off, so that it can be switched at any
+        // time. Indicate alone: offered both, a device picks notifications,
+        // which it does not confirm.
+        let cp = chr_params(GattCharacteristicProperties::Read | GattCharacteristicProperties::Indicate, GattProtectionLevel::Plain).map_err(e("params"))?;
+        cp.SetStaticValue(&to_buffer(&[100]).map_err(e("buffer"))?).map_err(e("StaticValue"))?;
+        let check = create_chr(&bsvc, BATTERY_LEVEL, &cp, "battery level")?;
+        check
+            .SubscribedClientsChanged(&TypedEventHandler::new(move |c: Ref<GattLocalCharacteristic>, _| {
                 hlog(&format!("battery level: {} subscriber(s)", c.as_ref().and_then(|c| c.SubscribedClients().ok()).map_or(0, |v| v.Size().unwrap_or(0))));
                 dirty.store(true, Ordering::SeqCst);
                 Ok(())
             }))
             .map_err(e("SubscribedClientsChanged"))?;
-            Some(c)
-        } else {
-            static_read(&bsvc, BATTERY_LEVEL, &[100], GattProtectionLevel::Plain, "battery level")?;
-            None
-        };
         // Publish only: the HID provider's advertisement already makes the PC
         // connectable, and a second connectable advertising set is one more
         // thing for the controller to schedule next to several links. Fall
@@ -408,7 +402,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
             bp.StartAdvertisingWithParameters(&ap).map_err(e("battery adv"))?;
         }
         log(format!("battery service published: {:?}", bp.AdvertisementStatus().ok()));
-        Ok((provider, check))
+        Ok((provider, Some(check)))
     })();
     if let Err(x) = &battery {
         log(format!("battery service unavailable ({x}); continuing"));
@@ -831,7 +825,6 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
         pairing: false,
         require_encryption: true,
         advertise_when_connected: true,
-        confirm_delivery: false,
     };
     let dirty = Arc::new(AtomicBool::new(false));
     let log = |s: String| hlog(&s);
@@ -855,6 +848,9 @@ pub static INTERVAL_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 /// Hard floor: a Mac grants a 15 ms connection interval; queuing faster
 /// than that filled the adapter.
 pub const MIN_REPORT_INTERVAL_MS: f64 = 15.0;
+
+/// Let the device confirm pointer reports (see `delivery`); a setting.
+pub static CONFIRM: AtomicBool = AtomicBool::new(true);
 
 /// When the keyboard hook last saw a key (for key-latency diagnostics).
 static KEY_HOOK_AT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -1496,6 +1492,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let mut check_client: Option<GattSubscribedClient> = None;
     let mut check_op: Option<IAsyncOperation<GattClientNotificationResult>> = None;
     let mut delivery = Delivery::default();
+    let mut confirm = CONFIRM.load(Ordering::Relaxed);
     let (mut st_checks, mut st_check_sum, mut st_check_max, mut st_held) = (0u64, 0f64, 0f64, 0u64);
     // Which HOST_PARAMS generation the active computer's model uses.
     let mut params_gen = u64::MAX;
@@ -1870,6 +1867,13 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             inflight.pop_front();
         }
         // ---- the device's answer to the last delivery check
+        if CONFIRM.load(Ordering::Relaxed) != confirm {
+            confirm = !confirm;
+            log(format!("delivery check switched {}", if confirm { "on" } else { "off" }));
+            // An answer still on its way says nothing about what comes next.
+            delivery = Delivery::default();
+            check_op = None;
+        }
         match check_op.as_ref().map(|op| (op.Status(), op)) {
             Some((Ok(AsyncStatus::Started), _)) => {
                 if delivery.give_up(Instant::now()) {
@@ -1993,7 +1997,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             let had = check_client.is_some();
             check_client = pubd.chars.check.as_ref().and_then(|c| host_client(c, &Some(host_id.clone()))).map(|c| c.0);
             if pubd.chars.check.is_some() && had != check_client.is_some() {
-                log(format!("delivery check for {}: {}", addr_tail(&host_id), if check_client.is_some() { "on" } else { "not subscribed" }));
+                log(format!("delivery check for {}: {}", addr_tail(&host_id), if check_client.is_none() { "not subscribed" } else if confirm { "on" } else { "off" }));
             }
             hid.set_consumer(media_client.is_some());
             if media_client.is_none() && no_media_logged.insert(host_id.clone()) {
@@ -2086,7 +2090,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
         // A link that takes no reports must not hold the pointer: motion then
         // moves only the model (no report), so the return edge still works.
         let mut model_only_at: Option<usize> = None;
-        let catch_up = check_client.is_some() && delivery.behind && dx == 0 && dy == 0;
+        let catch_up = confirm && check_client.is_some() && delivery.behind && dx == 0 && dy == 0;
         if (dx != 0 || dy != 0 || catch_up) && now_t >= next_tick {
             let in_flight = inflight.iter().filter(|e| !e.2).count();
             let stalled = inflight.iter().any(|e| !e.2 && e.1.elapsed() >= STALLED_NOTIFY);
@@ -2106,7 +2110,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             if settling && gate == MotionGate::Send {
                 gate = MotionGate::ModelOnly;
             }
-            if gate == MotionGate::Send && check_client.is_some() && delivery.hold(now_t) {
+            if gate == MotionGate::Send && confirm && check_client.is_some() && delivery.hold(now_t) {
                 gate = MotionGate::ModelOnly;
                 st_held += 1;
             }
@@ -2190,7 +2194,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 ev(LinkEvent::Msg(r));
             }
         }
-        if let (true, Some(chr), Some(client)) = (delivery.due(), &pubd.chars.check, &check_client) {
+        if let (true, Some(chr), Some(client)) = (confirm && delivery.due(), &pubd.chars.check, &check_client) {
             if let Ok(op) = to_buffer(&[100]).and_then(|b| chr.NotifyValueForSubscribedClientAsync(&b, client)) {
                 check_op = Some(op);
                 delivery.asked(Instant::now());

@@ -383,6 +383,10 @@
         <div class="label"><span data-i18n="classicOff"></span><small data-i18n="classicOffHint"></small></div>
         <button class="toggle" role="switch" id="disableClassic" data-i18n-aria="classicOff"></button>
       </div>
+      <div class="row">
+        <div class="label"><span data-i18n="confirmMoves"></span><small data-i18n="confirmMovesHint"></small></div>
+        <button class="toggle" role="switch" id="confirmDelivery" data-i18n-aria="confirmMoves"></button>
+      </div>
     </div>
     <div id="guide" hidden>
       <h2 data-i18n="onTheDevice"></h2>
@@ -488,6 +492,7 @@ const TEXT = {
     pairLedeSome: "Paired devices connect by themselves and stay connected. Keep only the ones you use.",
     pairedNone: "No paired devices", pairedOne: "1 device paired", pairedMany: "{n} devices paired",
     classicOff: "Turn off classic Bluetooth services of newly paired devices", classicOffHint: "Windows may set up audio and other classic Bluetooth services for a device paired here. Edgewalker does not use them.",
+    confirmMoves: "Check that pointer movement arrives", confirmMovesHint: "On a slow link only the latest position is sent, so the pointer does not trail behind. Adds a few small Bluetooth packets while it moves.",
     pairFirst: "Pair a device", pairAnother: "Pair another device",
     hasPointer: "Has the pointer", rename: "Rename", forget: "Forget",
     onTheDevice: "On the device (steps shown for a Mac)", pairWaiting: "Waiting for a device to connect…", pairTimedOut: "No device connected in time. Pairing stopped.", pairStop: "Stop pairing",
@@ -552,6 +557,7 @@ const TEXT = {
     pairLedeSome: "Edgewalker 运行时，已配对的设备会自动连接并一直保持，建议只保留在用的。",
     pairedNone: "没有已配对的设备", pairedOne: "已配对 1 台设备", pairedMany: "已配对 {n} 台设备",
     classicOff: "配对后关闭该设备在本机的经典蓝牙服务", classicOffHint: "Windows 可能会为在这里配对的设备装上音频等经典蓝牙服务，Edgewalker 用不到它们。",
+    confirmMoves: "确认设备收到指针移动", confirmMovesHint: "连接变慢时只发送最新位置，指针不会越拖越远。移动时会多发少量蓝牙数据。",
     pairFirst: "配对设备", pairAnother: "配对另一台设备",
     hasPointer: "指针在这里", rename: "重命名", forget: "移除",
     onTheDevice: "在设备上操作（以 Mac 为例）", pairWaiting: "正在等待设备连接…", pairTimedOut: "没有设备在限定时间内连接，配对已停止。", pairStop: "停止配对",
@@ -967,6 +973,7 @@ function render(s) {
   renderHost();
   $("autostart").setAttribute("aria-checked", !!s.autostart);
   $("disableClassic").setAttribute("aria-checked", !!s.disableClassic);
+  $("confirmDelivery").setAttribute("aria-checked", !!s.confirmDelivery);
   if (!recording) { $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey); }
 
   const macs = s.macs || [];
@@ -990,6 +997,7 @@ $("switchNow").onclick = () => send("switch");
 $("language").onchange = e => send("set", { key: "language", value: e.target.value });
 $("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });
 $("disableClassic").onclick = () => send("set", { key: "disableClassic", value: !(S && S.disableClassic) });
+$("confirmDelivery").onclick = () => send("set", { key: "confirmDelivery", value: !(S && S.confirmDelivery) });
 $("swap").onclick = () => { const h = selHost(); if (h) { hostSet("swapAltWin", !h.swapAltWin); renderHost(); } };
 $("invertWheel").onclick = () => { const h = selHost(); if (h) { hostSet("invertWheel", !h.invertWheel); renderHost(); } };
 function numberSetting(input, range, key, min, max) {

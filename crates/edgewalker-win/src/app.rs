@@ -720,6 +720,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "logPath": crate::logfile::path().display().to_string(),
             "autostart": autostart_enabled(),
             "disableClassic": s.disable_classic_services,
+            "confirmDelivery": s.confirm_delivery,
         })
     })
 }
@@ -799,6 +800,14 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             let Some(on) = flag else { return };
             with_app(|a| {
                 a.settings.disable_classic_services = on;
+                save_settings(a);
+            });
+        }
+        ("set", Some("confirmDelivery")) => {
+            let Some(on) = flag else { return };
+            crate::hogp::CONFIRM.store(on, Ordering::Relaxed);
+            with_app(|a| {
+                a.settings.confirm_delivery = on;
                 save_settings(a);
             });
         }
@@ -1501,6 +1510,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
                 pair = true;
             }
             show_guide = pair;
+            crate::hogp::CONFIRM.store(settings.confirm_delivery, Ordering::Relaxed);
             (
                 crate::hogp::spawn(
                     crate::hogp::HogpParams {
@@ -1514,7 +1524,6 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
                         pairing: pair,
                         require_encryption: true,
                         advertise_when_connected: settings.advertise_when_connected,
-                        confirm_delivery: settings.confirm_delivery,
                     },
                     post_link_event,
                 ),

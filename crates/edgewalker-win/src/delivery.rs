@@ -1,5 +1,5 @@
-//! Experiment (`confirm_delivery`, off by default): find out whether pointer
-//! reports reach the device.
+//! Find out whether pointer reports reach the device (`confirm_delivery`, on by
+//! default, switched on the Pairing page).
 //!
 //! Windows completes a notification once it is queued, so a clogged link looks
 //! fine to this app while old positions pile up below it, and the device
