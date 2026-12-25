@@ -145,6 +145,10 @@ pub struct Settings {
     /// Switch off the classic Bluetooth services Windows sets up for a newly
     /// paired device.
     pub disable_classic_services: bool,
+    /// Experiment; set by hand in the file, read at the start: ask the device
+    /// to confirm pointer reports, and send only the latest position while it
+    /// does not keep up.
+    pub confirm_delivery: bool,
 }
 
 impl Settings {
@@ -336,6 +340,7 @@ impl Default for Settings {
             language: Language::Auto,
             advertise_when_connected: false,
             disable_classic_services: true,
+            confirm_delivery: false,
         }
     }
 }
@@ -418,6 +423,7 @@ mod tests {
         assert_eq!(s3.remote_edge, Edge::Left);
         assert!(!s3.advertise_when_connected);
         assert!(s3.disable_classic_services);
+        assert!(!s3.confirm_delivery);
         assert!(!serde_json::from_str::<Settings>(r#"{"disable_classic_services":false}"#).unwrap().disable_classic_services);
         assert!(serde_json::from_str::<Settings>(r#"{"advertise_when_connected":true}"#).unwrap().advertise_when_connected);
         // fields of removed features (0.16-0.18) do not stop a file from loading

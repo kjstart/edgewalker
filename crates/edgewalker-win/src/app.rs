@@ -452,6 +452,7 @@ fn status_text(a: &WinApp, t: &Text) -> String {
     let link = match (&a.link_info, a.remote_accepting) {
         (None, _) => t.link_waiting,
         (Some(_), false) => t.link_not_ready,
+        (Some(_), true) if a.router.doubtful().next().is_some() => t.link_doubtful,
         (Some(_), true) => t.link_connected,
     };
     let target = match a.router.target() {
@@ -670,7 +671,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "target": if a.router.target() == Target::Remote { "remote" } else { "local" },
             "enabled": a.router.enabled(),
             "connected": a.link_info.is_some(),
-            "adapterSilent": a.adapter_timeouts.recent(Instant::now()),
+            "adapterSilent": a.adapter_timeouts.recent(Instant::now()) || a.router.doubtful().next().is_some(),
             "macName": a.link_info.as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()),
             "paired": !s.hosts().is_empty(),
             "pc": {
@@ -966,6 +967,7 @@ fn rebuild_router() {
                 r.handle(Input::RemoteStatus { accepting: a.remote_accepting }, t);
             }
             r.handle(Input::SetEnabled(enabled), t);
+            r.keep_doubtful(&a.router);
             a.router = r;
             save_settings(a);
         }
@@ -1156,6 +1158,20 @@ fn post_link_event(ev: LinkEvent) {
     }
 }
 
+/// Run `f`; if it cleared the last doubt about the devices, end the warning.
+fn sign_of_life(f: impl FnOnce()) {
+    let doubts = || with_app(|a| a.router.doubtful().count()).unwrap_or(0);
+    let before = doubts();
+    f();
+    let after = doubts();
+    if after < before {
+        blog(&format!("a device answered, reconnected or went offline; {after} still in doubt"));
+        if after == 0 && with_app(|a| a.hosts.iter().any(|h| h.online)).unwrap_or(false) {
+            with_app(|a| a.adapter_timeouts.recovered());
+        }
+    }
+}
+
 fn on_link_event(ev: LinkEvent) {
     match ev {
         LinkEvent::Up { info } => {
@@ -1206,8 +1222,17 @@ fn on_link_event(ev: LinkEvent) {
                 v
             })
             .unwrap_or_default();
-            for (screen, online) in flags {
-                route(Input::ScreenOnline { screen, online }, false);
+            sign_of_life(|| {
+                for (screen, online) in flags {
+                    route(Input::ScreenOnline { screen, online }, false);
+                }
+            });
+        }
+        LinkEvent::Answered(id) => {
+            if let Some(i) = with_app(|a| a.router.layout().index_of(&id)).flatten() {
+                sign_of_life(|| {
+                    route(Input::DeviceAnswered { screen: i as u8 }, false);
+                });
             }
         }
         LinkEvent::Down(e) => {
@@ -1227,6 +1252,11 @@ fn on_link_event(ev: LinkEvent) {
             let r = with_app(|a| a.adapter_timeouts.add(Instant::now())).unwrap_or(Report::Log);
             if r != Report::Same {
                 blog("Windows reports the Bluetooth adapter did not answer a command");
+                route(Input::AdapterSilent, false);
+                let n = with_app(|a| a.router.doubtful().count()).unwrap_or(0);
+                if n > 0 {
+                    blog(&format!("input stays on this PC until a device answers or reconnects, or the switch hotkey is pressed ({n} device(s))"));
+                }
             }
             if r == Report::LogAndNotify {
                 notify(i18n::text().adapter_title, i18n::text().adapter_body);
@@ -1484,6 +1514,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
                         pairing: pair,
                         require_encryption: true,
                         advertise_when_connected: settings.advertise_when_connected,
+                        confirm_delivery: settings.confirm_delivery,
                     },
                     post_link_event,
                 ),

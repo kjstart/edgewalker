@@ -17,7 +17,7 @@
 //! * The panic hotkey always forces local input and pauses remote control,
 //!   independent of the link.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::keymap::{mods, Chord, ModifierMap};
 use crate::layout::{Layout, PC};
@@ -100,6 +100,13 @@ pub enum Input {
     /// The PC was locked or unlocked. A locked PC keeps the input: its lock
     /// screen passes on pointer moves but no keys.
     Locked(bool),
+    /// The Bluetooth adapter did not answer Windows. Devices may be gone while
+    /// Windows still calls them connected, so the input comes back to the PC
+    /// and the pointer does not cross to a device until it shows a sign of
+    /// life or the switch hotkey is pressed.
+    AdapterSilent,
+    /// A device (layout screen index) sent something: its link works.
+    DeviceAnswered { screen: u8 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +133,7 @@ pub enum Reason {
     LinkLost,
     RemoteNotAccepting,
     Disabled,
+    AdapterSilent,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -170,6 +178,9 @@ pub struct Router {
     /// relative to the old cursor spot. Swallow moves until one lands near
     /// the warp target (or a short timeout) so the pointer never jumps.
     settle: Option<((i32, i32), u64)>,
+    /// Devices connected when the adapter last went silent, without a sign of
+    /// life since.
+    doubtful: BTreeSet<usize>,
 }
 
 const SETTLE_RADIUS: i32 = 64;
@@ -196,6 +207,7 @@ impl Router {
             remote_screen: 1,
             last_remote: 1,
             settle: None,
+            doubtful: BTreeSet::new(),
         }
     }
 
@@ -217,6 +229,15 @@ impl Router {
     }
     pub fn layout(&self) -> &Layout {
         &self.cfg.layout
+    }
+    /// Devices the pointer does not cross to since `AdapterSilent`.
+    pub fn doubtful(&self) -> impl Iterator<Item = usize> + '_ {
+        self.doubtful.iter().copied()
+    }
+    /// Take over `old`'s doubtful devices (the layout index can differ).
+    pub fn keep_doubtful(&mut self, old: &Router) {
+        let ids = old.doubtful.iter().filter_map(|&i| old.cfg.layout.screens.get(i)?.id.as_deref());
+        self.doubtful = ids.filter_map(|id| self.cfg.layout.index_of(id)).filter(|&i| self.cfg.layout.online(i)).collect();
     }
     pub fn set_screen(&mut self, screen: Rect) {
         self.screen = screen;
@@ -295,6 +316,9 @@ impl Router {
                 let i = screen as usize;
                 if let Some(s) = self.cfg.layout.screens.get_mut(i) {
                     if i != PC {
+                        if s.online != online {
+                            self.doubtful.remove(&i);
+                        }
                         s.online = online;
                     }
                 }
@@ -316,6 +340,17 @@ impl Router {
                 if on && self.target == Target::Remote {
                     self.go_local(None, Reason::Disabled, now_ms, &mut d);
                 }
+            }
+            Input::AdapterSilent => {
+                // Only those connected now: connecting later is a sign of life.
+                let l = &self.cfg.layout;
+                self.doubtful = (1..l.screens.len()).filter(|i| l.online(*i)).collect();
+                if self.target == Target::Remote {
+                    self.go_local(None, Reason::AdapterSilent, now_ms, &mut d);
+                }
+            }
+            Input::DeviceAnswered { screen } => {
+                self.doubtful.remove(&(screen as usize));
             }
             Input::SetEnabled(on) => {
                 self.enabled = on;
@@ -444,7 +479,7 @@ impl Router {
                     }
                     let f = self.frac_along_edge(e, (x, y));
                     let Some((j, entry, pos)) = self.cfg.layout.neighbor(PC, e, pc.along(e, f)) else { continue };
-                    if j == PC || !self.cfg.layout.online(j) {
+                    if j == PC || !self.cfg.layout.online(j) || self.doubtful.contains(&j) {
                         continue;
                     }
                     d.swallow = true;
@@ -534,7 +569,7 @@ impl Router {
         };
         match self.cfg.layout.neighbor(cur, edge, a.along(edge, pos)) {
             Some((PC, pc_edge, f)) => self.go_local(Some((pc_edge, f)), Reason::RemoteReturned, now_ms, d),
-            Some((j, entry, f)) if self.cfg.layout.online(j) => {
+            Some((j, entry, f)) if self.cfg.layout.online(j) && !self.doubtful.contains(&j) => {
                 // Device to device: the old device released everything when it reported
                 // the exit; keys still physically held are not carried over.
                 self.orphan_remote();
@@ -550,6 +585,7 @@ impl Router {
 
     fn go_remote(&mut self, screen: usize, edge: Edge, pos: u16, via_edge: bool, now_ms: u64, d: &mut Decision) {
         self.orphan_local(d);
+        self.doubtful.remove(&screen); // the hotkey: the person tries it
         self.remote_screen = screen;
         self.last_remote = screen;
         d.actions.push(Action::Send(Msg::Enter { screen: screen as u8, edge, pos, warp: via_edge }));
@@ -993,5 +1029,92 @@ mod tests {
         assert!(matches!(sent(&d)[..], [Msg::Enter { screen: 3, warp: false, .. }]));
         r.handle(Input::ScreenOnline { screen: 3, online: false }, 3200);
         assert_eq!(r.target(), Target::Local);
+    }
+
+    /// Push the pointer against the right edge, where device 1 is.
+    fn push_right(r: &mut Router, t: u64) -> Target {
+        r.handle(Input::MouseMove { x: 1000, y: 450 }, t);
+        r.handle(Input::MouseMove { x: 1919, y: 450 }, t);
+        r.target()
+    }
+
+    #[test]
+    fn a_silent_adapter_returns_the_input_and_blocks_the_edge() {
+        let mut r = router();
+        to_remote_by_edge(&mut r);
+        key(&mut r, u::A, KeyAction::Down);
+        let d = r.handle(Input::AdapterSilent, 2000);
+        assert_eq!(r.target(), Target::Local);
+        assert!(d.actions.contains(&Action::TargetChanged { target: Target::Local, reason: Reason::AdapterSilent }));
+        assert!(key(&mut r, u::A, KeyAction::Up).swallow, "its key-down went to the device");
+        assert_eq!(push_right(&mut r, 3000), Target::Local);
+        assert_eq!(r.doubtful().collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn a_sign_of_life_opens_the_edge() {
+        let mut r = router();
+        r.handle(Input::AdapterSilent, 1000);
+        r.handle(Input::DeviceAnswered { screen: 1 }, 2000);
+        assert_eq!(push_right(&mut r, 3000), Target::Remote);
+    }
+
+    #[test]
+    fn a_reconnect_opens_the_edge_but_still_connected_does_not() {
+        let mut r = router();
+        r.handle(Input::AdapterSilent, 1000);
+        // Windows repeats that it is connected: no news
+        r.handle(Input::ScreenOnline { screen: 1, online: true }, 1500);
+        assert_eq!(push_right(&mut r, 2000), Target::Local);
+        r.handle(Input::ScreenOnline { screen: 1, online: false }, 2500);
+        r.handle(Input::ScreenOnline { screen: 1, online: true }, 2600);
+        assert_eq!(push_right(&mut r, 3000), Target::Remote);
+    }
+
+    #[test]
+    fn the_switch_hotkey_enters_a_doubtful_device_and_opens_its_edge() {
+        let mut r = router();
+        r.handle(Input::AdapterSilent, 1000);
+        r.handle(Input::Toggle, 2000);
+        assert_eq!(r.target(), Target::Remote);
+        r.handle(Input::Toggle, 3000);
+        assert_eq!(push_right(&mut r, 4000), Target::Remote);
+        // the next time-out counts again
+        r.handle(Input::AdapterSilent, 5000);
+        assert_eq!(push_right(&mut r, 6000), Target::Local);
+    }
+
+    #[test]
+    fn each_device_must_answer_for_itself() {
+        let mut r = three_devices();
+        r.handle(Input::ScreenOnline { screen: 2, online: false }, 500);
+        r.handle(Input::AdapterSilent, 1000);
+        assert_eq!(r.doubtful().collect::<Vec<_>>(), [1, 3], "2 was offline: connecting later is a sign of life");
+        r.handle(Input::DeviceAnswered { screen: 3 }, 1500);
+        assert_eq!(push_right(&mut r, 2000), Target::Local);
+        r.handle(Input::MouseMove { x: 1440, y: 300 }, 3000);
+        r.handle(Input::MouseMove { x: 1440, y: 0 }, 3000);
+        assert_eq!(r.remote_screen(), Some(3));
+    }
+
+    #[test]
+    fn a_new_router_keeps_the_doubt_by_device() {
+        let mut old = three_devices();
+        old.handle(Input::AdapterSilent, 0);
+        old.handle(Input::DeviceAnswered { screen: 1 }, 0);
+        let mut new = three_devices();
+        new.cfg.layout.screens.remove(1); // "a" was forgotten: b, c move up
+        new.keep_doubtful(&old);
+        assert_eq!(new.doubtful().collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn the_pointer_does_not_cross_from_a_device_to_a_doubtful_one() {
+        let mut r = three_devices();
+        r.handle(Input::AdapterSilent, 500);
+        r.handle(Input::DeviceAnswered { screen: 1 }, 600);
+        assert_eq!(push_right(&mut r, 1000), Target::Remote);
+        r.handle(Input::RemoteReturned { edge: Edge::Right, pos: 10000 }, 1100);
+        assert_eq!(r.remote_screen(), Some(1), "stays");
     }
 }

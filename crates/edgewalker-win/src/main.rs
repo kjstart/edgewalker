@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod adapter_watch;
 mod advertise;
+mod delivery;
+mod steady;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]

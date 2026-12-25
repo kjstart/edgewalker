@@ -28,7 +28,7 @@ pub struct Situation {
     pub online: usize,
     /// How long all paired devices have been connected.
     pub all_online_for: Duration,
-    /// Going quiet did harm before: never again in this run.
+    /// Going quiet did harm before: not again until the adapter is replugged.
     pub gave_up: bool,
 }
 

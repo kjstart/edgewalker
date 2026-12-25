@@ -27,6 +27,8 @@ use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows_future::{AsyncStatus, IAsyncOperation};
 
 use crate::advertise::{dropped, needed, AfterQuiet, Situation, WATCH};
+use crate::delivery::Delivery;
+use crate::steady::{Change, Steady};
 use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo, HostState};
 use crate::recovery::{service_lost, Adapter, Backoff, Observed};
 
@@ -78,6 +80,22 @@ pub fn host_cmd(c: HostCmd) {
     }
 }
 
+/// Devices that read or wrote something since the link thread last looked.
+static ANSWERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A request came in: name the device, and note that its link works. After an
+/// adapter time-out this is what tells a live link from a dead one; completed
+/// notifications do not (they are only queued).
+fn heard(s: windows::core::Result<GattSession>) -> String {
+    let id = who(s);
+    if let Ok(mut q) = ANSWERED.lock() {
+        if !q.contains(&id) {
+            q.push(id.clone());
+        }
+    }
+    id
+}
+
 fn who(s: windows::core::Result<GattSession>) -> String {
     s.and_then(|s| s.DeviceId()).and_then(|d| d.Id()).map(|i| i.to_string()).unwrap_or_else(|_| "?".into())
 }
@@ -111,6 +129,8 @@ pub struct HogpParams {
     pub require_encryption: bool,
     /// false: advertise neither connectable nor discoverable while every paired device is connected.
     pub advertise_when_connected: bool,
+    /// See `delivery`.
+    pub confirm_delivery: bool,
 }
 
 type Ev = Arc<dyn Fn(LinkEvent) + Send + Sync>;
@@ -122,6 +142,8 @@ struct Chars {
     mouse_rel: Option<GattLocalCharacteristic>,
     /// Media keys. A device paired before 0.29 may not subscribe to it.
     consumer: GattLocalCharacteristic,
+    /// Battery level the device confirms; only with `confirm_delivery`.
+    check: Option<GattLocalCharacteristic>,
 }
 
 fn e(step: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -192,7 +214,7 @@ fn input_report(svc: &GattLocalService, id: u8, len: usize, prot: GattProtection
     let l2 = last.clone();
     c.ReadRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattReadRequestedEventArgs>| {
         if let Some(a) = a.as_ref() {
-            hlog(&format!("read input report {id} by {}", who(a.Session())));
+            hlog(&format!("read input report {id} by {}", heard(a.Session())));
             let d = a.GetDeferral()?;
             let req = a.GetRequestAsync()?.join()?;
             let v = l2.lock().unwrap().clone();
@@ -222,7 +244,7 @@ fn sink(svc: &GattLocalService, uuid: u16, props: GattCharacteristicProperties, 
     let rname = name.to_string();
     c.WriteRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattWriteRequestedEventArgs>| {
         if let Some(a) = a.as_ref() {
-            hlog(&format!("write {wname} by {}", who(a.Session())));
+            hlog(&format!("write {wname} by {}", heard(a.Session())));
             let d = a.GetDeferral()?;
             let req = a.GetRequestAsync()?.join()?;
             let _ = from_buffer(&req.Value()?);
@@ -237,7 +259,7 @@ fn sink(svc: &GattLocalService, uuid: u16, props: GattCharacteristicProperties, 
     if let Some(v) = read_value {
         c.ReadRequested(&TypedEventHandler::new(move |_c: Ref<GattLocalCharacteristic>, a: Ref<GattReadRequestedEventArgs>| {
             if let Some(a) = a.as_ref() {
-                hlog(&format!("read {rname} by {}", who(a.Session())));
+                hlog(&format!("read {rname} by {}", heard(a.Session())));
                 let d = a.GetDeferral()?;
                 let req = a.GetRequestAsync()?.join()?;
                 req.RespondWithValue(&to_buffer(&v)?)?;
@@ -345,15 +367,32 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
         (Some(c), l)
     };
     // Last, so the others keep their place for devices paired before.
-    let (consumer, lc) = input_report(&svc, hid::CONSUMER_REPORT_ID, 2, prot, dirty)?;
+    let (consumer, lc) = input_report(&svc, hid::CONSUMER_REPORT_ID, 2, prot, dirty.clone())?;
     log(format!("report map: {:?} layout, {} bytes", p.pointer_mode, hid::report_map(p.pointer_mode).len()));
 
     // Battery service: some hosts expect it next to HID.
-    let battery = (|| -> Result<Provider, String> {
+    let battery = (|| -> Result<(Provider, Option<GattLocalCharacteristic>), String> {
         let r = GattServiceProvider::CreateAsync(uuid16(BATTERY_SERVICE)).and_then(wait).map_err(e("battery"))?;
         let provider = Provider(r.ServiceProvider().map_err(e("battery provider"))?);
         let bp = &provider.0;
-        static_read(&bp.Service().map_err(e("battery svc"))?, BATTERY_LEVEL, &[100], GattProtectionLevel::Plain, "battery level")?;
+        let bsvc = bp.Service().map_err(e("battery svc"))?;
+        let check = if p.confirm_delivery {
+            // Indicate alone: offered both, a device picks notifications,
+            // which it does not confirm.
+            let bp = chr_params(GattCharacteristicProperties::Read | GattCharacteristicProperties::Indicate, GattProtectionLevel::Plain).map_err(e("params"))?;
+            bp.SetStaticValue(&to_buffer(&[100]).map_err(e("buffer"))?).map_err(e("StaticValue"))?;
+            let c = create_chr(&bsvc, BATTERY_LEVEL, &bp, "battery level")?;
+            c.SubscribedClientsChanged(&TypedEventHandler::new(move |c: Ref<GattLocalCharacteristic>, _| {
+                hlog(&format!("battery level: {} subscriber(s)", c.as_ref().and_then(|c| c.SubscribedClients().ok()).map_or(0, |v| v.Size().unwrap_or(0))));
+                dirty.store(true, Ordering::SeqCst);
+                Ok(())
+            }))
+            .map_err(e("SubscribedClientsChanged"))?;
+            Some(c)
+        } else {
+            static_read(&bsvc, BATTERY_LEVEL, &[100], GattProtectionLevel::Plain, "battery level")?;
+            None
+        };
         // Publish only: the HID provider's advertisement already makes the PC
         // connectable, and a second connectable advertising set is one more
         // thing for the controller to schedule next to several links. Fall
@@ -369,7 +408,7 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
             bp.StartAdvertisingWithParameters(&ap).map_err(e("battery adv"))?;
         }
         log(format!("battery service published: {:?}", bp.AdvertisementStatus().ok()));
-        Ok(provider)
+        Ok((provider, check))
     })();
     if let Err(x) = &battery {
         log(format!("battery service unavailable ({x}); continuing"));
@@ -410,12 +449,13 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
         provider.0.AdvertisementStatus().map_err(e("status"))?,
         p.pairing || p.hosts.is_empty()
     ));
+    let (battery, check) = battery.map_or((None, None), |(b, c)| (Some(b), c));
     Ok(Published {
         hid: provider,
         params: ap,
         quiet_params,
-        _battery: battery.ok(),
-        chars: Chars { keyboard, mouse_abs, mouse_rel, consumer },
+        _battery: battery,
+        chars: Chars { keyboard, mouse_abs, mouse_rel, consumer, check },
         last: [lk, la, lr, lc],
         adapter: adapter.DeviceId().ok().map(|i| i.to_string()),
     })
@@ -791,6 +831,7 @@ pub fn publish_test(secs: u64) -> Result<(), String> {
         pairing: false,
         require_encryption: true,
         advertise_when_connected: true,
+        confirm_delivery: false,
     };
     let dirty = Arc::new(AtomicBool::new(false));
     let log = |s: String| hlog(&s);
@@ -880,7 +921,7 @@ pub fn spawn(p: HogpParams, events: impl Fn(LinkEvent) + Send + Sync + 'static) 
 /// a hung adapter they may not return.
 struct Advertiser<'a> {
     pubd: &'a Published,
-    /// Going quiet did harm; kept for the whole run.
+    /// Going quiet did harm; kept until the adapter is unplugged.
     gave_up: &'a mut bool,
     /// The running call: true = back to normal.
     call: Option<(bool, std::sync::mpsc::Receiver<windows::core::Result<()>>)>,
@@ -1285,6 +1326,12 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     End::Stopped => return,
                     End::Lost { why, live_for, adapter_gone: gone } => {
                         adapter_gone = gone;
+                        if gone {
+                            // A hung adapter fails reports too, and that was
+                            // blamed on the quiet advertisement: judge anew
+                            // once the adapter has been replugged.
+                            adv_gave_up = false;
+                        }
                         release(pubd);
                         if live_for.is_some() {
                             down_since = Some(Instant::now());
@@ -1364,6 +1411,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     // for DEBOUNCE (a reconnecting device flaps for a few seconds).
     const DEBOUNCE: Duration = Duration::from_millis(1000);
     let mut flips: std::collections::HashMap<String, Instant> = Default::default();
+    // Links that keep dropping count as offline until they hold (`steady`).
+    let mut steady: std::collections::HashMap<String, Steady> = Default::default();
     let mut force_report = false;
     // Re-run the connection-state pass at this instant (debounce, retries).
     let mut recheck_at: Option<Instant> = None;
@@ -1442,6 +1491,12 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     // The active device's subscription for media keys, if it has one.
     let mut media_client: Option<GattSubscribedClient> = None;
     let mut no_media_logged: std::collections::HashSet<String> = Default::default();
+    // Confirmed delivery (see `delivery`): the active device's subscription,
+    // the check it has not answered yet, and the answers for the log.
+    let mut check_client: Option<GattSubscribedClient> = None;
+    let mut check_op: Option<IAsyncOperation<GattClientNotificationResult>> = None;
+    let mut delivery = Delivery::default();
+    let (mut st_checks, mut st_check_sum, mut st_check_max, mut st_held) = (0u64, 0f64, 0f64, 0u64);
     // Which HOST_PARAMS generation the active computer's model uses.
     let mut params_gen = u64::MAX;
 
@@ -1478,6 +1533,9 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 ev(LinkEvent::Hosts(p.hosts.iter().map(|h| HostState { id: h.clone(), bt_name: names.get(h).filter(|n| *n != h).cloned().unwrap_or_default(), online: false, active: false }).collect()));
             }
             return End::Lost { why, live_for: health.live_for(), adapter_gone: health.adapter_gone };
+        }
+        for id in ANSWERED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
+            ev(LinkEvent::Answered(id));
         }
         // ---- tray commands
         if FORGET.swap(false, Ordering::SeqCst) {
@@ -1581,9 +1639,30 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             let mut online: Vec<String> = Vec::new();
             for h in &p.hosts {
                 let was = last_online.contains(h);
-                let is = raw.contains(h);
-                let settled = if is == was {
+                let link = steady.entry(h.clone()).or_default();
+                match link.saw(raw.contains(h), now) {
+                    Change::None => {}
+                    Change::Unsteady => log(format!("link to {} keeps dropping; nothing is sent to it until it holds", addr_tail(h))),
+                    Change::Steady(t, n) => log(format!("link to {} holds again after {n} drops in {:.1} s", addr_tail(h), t.as_secs_f64())),
+                }
+                if let Some(due) = link.steady_at() {
+                    recheck_at = Some(recheck_at.map_or(due, |t| t.min(due)));
+                }
+                let is = raw.contains(h) && !link.unsteady();
+                let settled = if link.unsteady() {
                     flips.remove(h);
+                    true // offline at once
+                } else if is == was {
+                    // Gone and back within DEBOUNCE: not reported as a
+                    // disconnect, but the new link shows the device is there.
+                    if flips.remove(h).is_some() && is {
+                        log(format!("{} dropped and came back within {} ms", addr_tail(h), DEBOUNCE.as_millis()));
+                        ev(LinkEvent::Answered(h.clone()));
+                        // A new link: the device has yet to set it up.
+                        if let Some(t) = link_params_at.get_mut(h) {
+                            *t = now;
+                        }
+                    }
                     true
                 } else {
                     let since = *flips.entry(h.clone()).or_insert(now);
@@ -1601,6 +1680,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 }
             }
             flips.retain(|h, _| p.hosts.contains(h));
+            steady.retain(|h, _| p.hosts.contains(h));
             devs.retain(|id, _| online.contains(id));
             online_since.retain(|id, _| online.contains(id));
             held_params.retain(|id, _| online.contains(id)); // dropping a request withdraws it
@@ -1789,6 +1869,27 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             }
             inflight.pop_front();
         }
+        // ---- the device's answer to the last delivery check
+        match check_op.as_ref().map(|op| (op.Status(), op)) {
+            Some((Ok(AsyncStatus::Started), _)) => {
+                if delivery.give_up(Instant::now()) {
+                    check_op = None;
+                    log("delivery check: no answer; not asking this device again".into());
+                }
+            }
+            Some((Ok(AsyncStatus::Completed), op)) if op.GetResults().and_then(|r| r.Status()).is_ok_and(|s| s == GattCommunicationStatus::Success) => {
+                let ms = delivery.answered(Instant::now()).as_secs_f64() * 1000.0;
+                st_checks += 1;
+                st_check_sum += ms;
+                st_check_max = st_check_max.max(ms);
+                check_op = None;
+            }
+            Some(_) => {
+                delivery.failed();
+                check_op = None;
+            }
+            None => {}
+        }
         // ---- watchdog: pause pointer motion to a link that stays slow (a
         // probe, the latest position, still goes out every PROBE_EVERY)
         while recent.front().is_some_and(|o| o.0.elapsed() > STALL_PAUSE) {
@@ -1843,6 +1944,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                         last_latency = None;
                         last_param_poll = Instant::now() - Duration::from_secs(1); // read this link's parameters now
                         pace_factor = 1.0;
+                        delivery = Delivery::default();
+                        check_op = None;
                         recent.clear();
                         motion_paused = false;
                         latency_capped = false;
@@ -1887,6 +1990,11 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 continue;
             }
             media_client = host_client(&pubd.chars.consumer, &Some(host_id.clone())).map(|c| c.0);
+            let had = check_client.is_some();
+            check_client = pubd.chars.check.as_ref().and_then(|c| host_client(c, &Some(host_id.clone()))).map(|c| c.0);
+            if pubd.chars.check.is_some() && had != check_client.is_some() {
+                log(format!("delivery check for {}: {}", addr_tail(&host_id), if check_client.is_some() { "on" } else { "not subscribed" }));
+            }
             hid.set_consumer(media_client.is_some());
             if media_client.is_none() && no_media_logged.insert(host_id.clone()) {
                 log(format!("{} does not take the media key report: only its volume keys may work until it is paired again", addr_tail(&host_id)));
@@ -1978,7 +2086,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
         // A link that takes no reports must not hold the pointer: motion then
         // moves only the model (no report), so the return edge still works.
         let mut model_only_at: Option<usize> = None;
-        if (dx != 0 || dy != 0) && now_t >= next_tick {
+        let catch_up = check_client.is_some() && delivery.behind && dx == 0 && dy == 0;
+        if (dx != 0 || dy != 0 || catch_up) && now_t >= next_tick {
             let in_flight = inflight.iter().filter(|e| !e.2).count();
             let stalled = inflight.iter().any(|e| !e.2 && e.1.elapsed() >= STALLED_NOTIFY);
             let mut gate = motion_gate(motion_paused, last_probe.elapsed() >= PROBE_EVERY, in_flight, MAX_INFLIGHT, stalled);
@@ -1997,7 +2106,23 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             if settling && gate == MotionGate::Send {
                 gate = MotionGate::ModelOnly;
             }
-            if gate != MotionGate::Hold {
+            if gate == MotionGate::Send && check_client.is_some() && delivery.hold(now_t) {
+                gate = MotionGate::ModelOnly;
+                st_held += 1;
+            }
+            if catch_up {
+                // The mouse has stopped: bring the device to where it stopped.
+                if gate == MotionGate::Send {
+                    if let Some(r) = hid.apply(edgewalker_core::receiver::Inject::MoveTo { x: last_pointer.0, y: last_pointer.1, drag: None }) {
+                        let client = if matches!(r, Report::MouseRel(_)) { &rel_client } else { &abs_client };
+                        if let Some(c) = client {
+                            send(&r, c, &mut inflight, &mut notify_errors);
+                        }
+                    }
+                    delivery.report_sent();
+                    next_tick = now_t + pace;
+                }
+            } else if gate != MotionGate::Hold {
                 if gate == MotionGate::ModelOnly {
                     model_only_at = Some(todo.len());
                 } else if motion_paused {
@@ -2021,6 +2146,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 }
                 if model_only {
                     st_model_only += 1;
+                    delivery.behind = true;
                     continue;
                 }
                 if let Some(r) = hid.apply(i) {
@@ -2052,6 +2178,9 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                         }
                     }
                     send(&r, client, &mut inflight, &mut notify_errors);
+                    if matches!(r, Report::MouseAbs(_) | Report::MouseRel(_)) {
+                        delivery.report_sent();
+                    }
                 }
             }
             for r in o.reply {
@@ -2059,6 +2188,12 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     log(format!("pointer leaves {} at {edge:?} {:.2}", names.get(&host_id).cloned().unwrap_or_default(), *pos as f64 / 65535.0));
                 }
                 ev(LinkEvent::Msg(r));
+            }
+        }
+        if let (true, Some(chr), Some(client)) = (delivery.due(), &pubd.chars.check, &check_client) {
+            if let Ok(op) = to_buffer(&[100]).and_then(|b| chr.NotifyValueForSubscribedClientAsync(&b, client)) {
+                check_op = Some(op);
+                delivery.asked(Instant::now());
             }
         }
         // No receiver watchdog here: the model runs in-process, so silence
@@ -2076,6 +2211,10 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     if st_model_only > 0 { format!(", {st_model_only} moves not sent (link takes no reports)") } else { String::new() }
                 ));
             }
+            if st_checks > 0 || st_held > 0 {
+                log(format!("delivery: {st_checks} answers, avg {:.0} ms max {st_check_max:.0} ms, {st_held} moves held", if st_checks > 0 { st_check_sum / st_checks as f64 } else { 0.0 }));
+            }
+            (st_checks, st_check_sum, st_check_max, st_held) = (0, 0.0, 0.0, 0);
             if st_keys > 0 {
                 log(format!(
                     "keys: {} reports, hook->send avg {:.1} ms max {:.1} ms, key notify completion avg {:.1} ms max {:.1} ms",

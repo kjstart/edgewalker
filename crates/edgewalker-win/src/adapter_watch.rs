@@ -2,7 +2,9 @@
 //! command. A hung adapter often shows no other sign: devices stay
 //! "connected" and notifications still complete.
 //!
-//! This only observes; the user has to replug the adapter (see `recovery`).
+//! This only observes: the app then keeps the input on the PC until a device
+//! shows a sign of life (`Input::AdapterSilent`), and the user has to replug the
+//! adapter or restart the PC if none does (see `recovery`).
 
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -114,6 +116,12 @@ impl Timeouts {
         *self = Self::default();
     }
 
+    /// Every device showed a sign of life: no warning any more. The time of
+    /// the last notification stays, so a flapping adapter does not nag.
+    pub fn recovered(&mut self) {
+        self.last = None;
+    }
+
     /// Show the warning in the window?
     pub fn recent(&self, now: Instant) -> bool {
         self.last.is_some_and(|t| now.saturating_duration_since(t) < SHOW_FOR)
@@ -153,6 +161,16 @@ mod tests {
         t.clear();
         assert!(!t.recent(t0));
         assert_eq!(t.add(t0 + MS), Report::LogAndNotify);
+    }
+
+    #[test]
+    fn a_recovery_ends_the_warning_but_not_the_notification_pause() {
+        let (mut t, t0) = (Timeouts::default(), Instant::now());
+        t.add(t0);
+        t.recovered();
+        assert!(!t.recent(t0));
+        assert_eq!(t.add(t0 + MS), Report::Log);
+        assert!(t.recent(t0 + MS));
     }
 
     #[test]

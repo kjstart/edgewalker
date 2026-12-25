@@ -22,6 +22,8 @@ pub enum LinkEvent {
     Hosts(Vec<HostState>),
     /// Windows logged that the adapter did not answer a command.
     AdapterTimeout,
+    /// This device (id) read or wrote something, or made a new link: it is there.
+    Answered(String),
     /// The adapter is there again after it was gone.
     AdapterBack,
     /// Pairing switched itself off: no device was paired in time.
