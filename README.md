@@ -53,7 +53,7 @@ With a fixed address, nearby devices can recognise this PC. Switching it off res
 
 Tested with Macs and an iPhone. Other devices that accept a Bluetooth keyboard and mouse can be paired the same way.
 
-An iPhone works: typing as it is, and the pointer once *AssistiveTouch* is on (Settings › Accessibility › Touch). Set its display size in points on the Pointer page. While the PC is connected, the iPhone does not show its on-screen keyboard.
+An iPhone works: typing as it is, and the pointer once *AssistiveTouch* is on (Settings › Accessibility › Touch). Set its display size on the Pointer page: the “i” button there lists the models. While the PC is connected, the iPhone does not show its on-screen keyboard.
 
 ## Use
 
@@ -164,7 +164,7 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 
 在 Mac 和 iPhone 上测试过。其他支持蓝牙键鼠的设备，可以用同样的方法配对。
 
-iPhone 可以用：打字直接可用；打开“辅助触控”（设置 › 辅助功能 › 触控）后指针也可用。在“指针”页按点数填它的屏幕尺寸。这台电脑连着的时候，iPhone 不会弹出屏幕键盘。
+iPhone 可以用：打字直接可用；打开“辅助触控”（设置 › 辅助功能 › 触控）后指针也可用。在“指针”页填它的屏幕尺寸：点那里的“i”按钮，按机型选。这台电脑连着的时候，iPhone 不会弹出屏幕键盘。
 
 ## 使用
 
