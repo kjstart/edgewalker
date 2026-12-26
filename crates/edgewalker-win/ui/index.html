@@ -243,6 +243,7 @@
   }
   dialog::backdrop { background: rgba(0,0,0,.25); }
   dialog h3 { margin: 0 0 8px; font: 600 18px "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+  dialog .pin { font-size: 32px; font-weight: 600; letter-spacing: .12em; text-align: center; color: var(--text); }
   dialog p { margin: 0 0 18px; color: var(--text-2); }
   dialog input[type="text"] {
     width: 100%; margin: 0 0 18px; padding: 7px 10px; border-radius: 5px; font: inherit; color: var(--text);
@@ -413,6 +414,7 @@
           <li data-i18n-html="step3"></li>
           <li data-i18n="step4"></li>
           <li data-i18n="step5"></li>
+          <li data-i18n="step6"></li>
         </ol>
         <p class="note" data-i18n="pairAgain"></p>
       </div>
@@ -443,6 +445,12 @@
   <p data-i18n="nameBody"></p>
   <input type="text" id="nameInput" maxlength="40" data-i18n-aria="nameAria">
   <div class="actions"><button class="btn" id="nameCancel" data-i18n="later"></button><button class="btn primary" id="nameSave" data-i18n="save"></button></div>
+</dialog>
+
+<dialog id="pinBox">
+  <h3 id="pinTitle"></h3>
+  <p class="pin" id="pinNumber"></p>
+  <div class="actions" id="pinActions"><button class="btn" id="pinNo" data-i18n="cancel"></button><button class="btn primary" id="pinYes" data-i18n="confirm"></button></div>
 </dialog>
 
 <dialog id="confirm">
@@ -510,15 +518,17 @@ const TEXT = {
     advertise: "Advertising for offline devices", advSmart: "Smart", advAlways: "Always", advTimed: "Up to 2 min",
     advSmartHint: "Up to 2 minutes; up to 30 s more when the pointer touches the device's edge.", advAlwaysHint: "No limit. More work for the Bluetooth adapter.", advTimedHint: "After that, click the device on Home to reconnect.",
     fixedAddress: "Fixed Bluetooth address", fixedHintOff: "Needed to type a device's startup password. Best switched on before pairing.", fixedHintOn: "Restarted devices can reconnect before login.",
-    fixedPairHint: "Keep the Windows Bluetooth settings window closed, and confirm promptly on both sides.",
+    pinSame: "Same number on the device?", pinNone: "Pair this device?", pinType: "Type this number on the device", confirm: "Confirm",
+    fixedPairHint: "Keep the Windows Bluetooth settings window closed. Ignore Windows' pairing notification.",
     pairFirst: "Pair a device", pairAnother: "Pair another device",
-    hasPointer: "Has the pointer", rename: "Rename", forget: "Forget",
+    rename: "Rename", forget: "Forget",
     onTheDevice: "On the device (steps shown for a Mac)", pairWaiting: "Waiting for a device to connect…", pairTimedOut: "No device connected in time. Pairing stopped.", pairStop: "Stop pairing",
     step1: "Turn Bluetooth off on every other device that is connected to this PC through Edgewalker. While one is connected, a new device can't find this PC.",
     step2: "On the device you are pairing, open System Settings › Bluetooth. If <strong class=\"pcName\"></strong> is under My Devices, click (i) › Forget This Device, then turn Bluetooth off and on.",
     step3: "Under Nearby Devices, find <strong class=\"pcName\"></strong> with a Bluetooth icon and click Connect. Skip the entry with a monitor icon: it pairs this PC as an audio device.",
-    step4: "If Keyboard Setup Assistant opens, close it.",
-    step5: "This page asks for a name for the device. Then turn Bluetooth back on on the other devices; they reconnect by themselves.",
+    step4: "Same number on both? Click Confirm here and on the device.",
+    step5: "If Keyboard Setup Assistant opens, close it.",
+    step6: "This page asks for a name for the device. Then turn Bluetooth back on on the other devices; they reconnect by themselves.",
     pairAgain: "Pairing a device that is already in the list above? Click Forget on it first: that also removes it from Windows Bluetooth devices. If it shows a nameless “Bluetooth device” instead of this PC, an old pairing is still on this PC: Forget it here and start again.",
     pairKeyboard: "A keyboard shared through Edgewalker should not also be paired to the same device on another channel: it lags on this PC.",
     // dialogs
@@ -584,15 +594,17 @@ const TEXT = {
     advertise: "设备掉线后的广播", advSmart: "智能", advAlways: "持续", advTimed: "最多 2 分钟",
     advSmartHint: "最多 2 分钟；之后指针碰到设备边界，再广播最多 30 秒。", advAlwaysHint: "不限时，蓝牙适配器负担更重。", advTimedHint: "之后在主页点击设备重连。",
     fixedAddress: "固定蓝牙地址", fixedHintOff: "输入设备的启动密码需要它，最好在配对前打开。", fixedHintOn: "重启后的设备在登录前就能重连。",
-    fixedPairHint: "请关闭 Windows 的蓝牙设置窗口，并在两边尽快确认。",
+    pinSame: "设备上的数字相同吗？", pinNone: "与这台设备配对？", pinType: "在设备上输入这个数字", confirm: "确认",
+    fixedPairHint: "请关闭 Windows 的蓝牙设置窗口，忽略 Windows 的配对通知。",
     pairFirst: "配对设备", pairAnother: "配对另一台设备",
-    hasPointer: "指针在这里", rename: "重命名", forget: "移除",
+    rename: "重命名", forget: "移除",
     onTheDevice: "在设备上操作（以 Mac 为例）", pairWaiting: "正在等待设备连接…", pairTimedOut: "没有设备在限定时间内连接，配对已停止。", pairStop: "停止配对",
     step1: "先关闭其他通过 Edgewalker 连接到这台电脑的设备的蓝牙。只要还有一台连着，新的设备就找不到这台电脑。",
     step2: "在要配对的设备上打开系统设置 › 蓝牙。如果“我的设备”里有 <strong class=\"pcName\"></strong>，请点按 (i) › 忽略此设备，然后关闭再打开蓝牙。",
     step3: "在“附近的设备”中找到带蓝牙图标的 <strong class=\"pcName\"></strong>，点按“连接”。不要选带显示器图标的那一项，它会把这台电脑配对成音频设备。",
-    step4: "如果弹出“键盘设置助理”，请关闭它。",
-    step5: "接着在本页为这台设备命名。然后重新打开其他设备的蓝牙，它们会自动连接。",
+    step4: "两边数字相同时，在这里和设备上都点“确认”。",
+    step5: "如果弹出“键盘设置助理”，请关闭它。",
+    step6: "接着在本页为这台设备命名。然后重新打开其他设备的蓝牙，它们会自动连接。",
     pairAgain: "要配对的设备已经在上面的列表中？请先点击它的“移除”，这也会把它从 Windows 的蓝牙设备中删除。如果它显示的是没有名称的“蓝牙设备”，而不是这台电脑，说明这台电脑上还留有旧的配对：请在这里移除后重新配对。",
     pairKeyboard: "通过 Edgewalker 共享的键盘，不要再用其他通道与同一台设备配对，否则在这台电脑上会有延迟。",
     // dialogs
@@ -652,6 +664,20 @@ function confirmBox(title, body, yes, no = t("cancel")) {
 function noticeBox(n) {
   if ($("confirm").open) $("cNo").click();
   confirmBox(n.title, n.body, t("ok"), null);
+}
+
+// The pairing request of a new device; it goes away when the app says so.
+function pairAsk(r) {
+  const d = $("pinBox");
+  if (!r) { if (d.open) d.close(); return; }
+  $("pinTitle").textContent = t(!r.click ? "pinType" : r.number ? "pinSame" : "pinNone");
+  $("pinNumber").textContent = r.number; $("pinNumber").hidden = !r.number;
+  $("pinActions").hidden = !r.click;
+  const answer = yes => { d.close(); if (r.click) send("pairAnswer", { key: String(r.no), value: yes }); };
+  $("pinYes").onclick = () => answer(true);
+  $("pinNo").onclick = () => answer(false);
+  d.oncancel = e => { e.preventDefault(); if (r.click) answer(false); };
+  if (!d.open) d.showModal(); // Cancel has the focus, so a stray Enter pairs nothing
 }
 
 // The arrangement: this PC and the paired Macs to scale, as on the desk.
@@ -1032,6 +1058,7 @@ function render(s) {
   $("fixedAddress").disabled = !!s.fixedAddressBusy;
   $("fixedAddressHint").textContent = t(s.fixedAddress ? "fixedHintOn" : "fixedHintOff");
   $("fixedPairHint").hidden = !s.fixedAddress;
+  pairAsk(s.pairAsk);
   if (!recording) { $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey); }
 
   const macs = s.macs || [];
@@ -1145,6 +1172,8 @@ function pairTick(s, count) {
 
 // Paired Macs: one row each.
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// The Bluetooth address at the end of a device id, or "".
+const addr = id => (String(id).match(/(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i) || [""])[0];
 function renderMacs(macs) {
   const list = $("macList");
   const sig = LANG + JSON.stringify(macs);
@@ -1152,9 +1181,8 @@ function renderMacs(macs) {
   list.dataset.sig = sig;
   list.innerHTML = macs.map(m => `
     <div class="row" data-id="${esc(m.id)}">
-      <div class="label">${esc(m.name)}<small class="mac-state ${m.active ? "active" : ""}">${
-        t(m.active ? "hasPointer" : m.online ? "connected" : "notConnected")}${
-        m.btName && m.btName !== m.name ? " · " + esc(m.btName) : ""}</small></div>
+      <div class="label">${esc(m.name)}<small class="mac-state">${t(m.online ? "connected" : "notConnected")}${addr(m.id) ? " · " + esc(addr(m.id)) : ""}${
+        m.btName && m.btName !== m.name && !(addr(m.id) && m.btName.includes(addr(m.id))) ? " · " + esc(m.btName) : ""}</small></div>
       <button class="btn" data-act="rename">${t("rename")}</button>
       <button class="btn danger" data-act="forget">${t("forget")}</button>
     </div>`).join("");

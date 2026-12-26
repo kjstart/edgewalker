@@ -714,6 +714,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "pairedCount": s.hosts().len(),
             "pairing": crate::hogp::PAIRING.load(Ordering::SeqCst),
             "pairingLeft": crate::hogp::pairing_left(),
+            "pairAsk": crate::pair::shown().map(|r| serde_json::json!({ "no": r.no, "number": r.number, "click": r.click })),
             "edge": format!("{:?}", s.remote_edge),
             "swapAltWin": s.modifier_preset == ModifierPreset::SwapAltWin,
             "pointerScale": s.pointer_scale,
@@ -868,6 +869,11 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             route(Input::Toggle, false);
         }
         ("pair", _) => start_pairing_cmd(),
+        ("pairAnswer", Some(no)) => {
+            if let (Ok(no), Some(yes)) = (no.parse(), flag) {
+                crate::pair::answer(no, yes);
+            }
+        }
         ("host", Some(k)) => on_host_setting(k, value),
         ("place", Some(id)) => {
             // Drag-and-drop on the arrangement: top-left corner in PC pixels.
@@ -1303,6 +1309,29 @@ fn on_link_event(ev: LinkEvent) {
         }
         // The window shows it; the state goes out below.
         LinkEvent::PairingTimedOut => {}
+        LinkEvent::SelfPairing(n) => {
+            use crate::pair::Notice;
+            let t = i18n::text();
+            match n {
+                // Gone again by now: nothing to show.
+                Notice::Ask => {
+                    if let Some(r) = crate::pair::shown() {
+                        // Without a window (no WebView2) a plain question does.
+                        if !open_ui_ok(Some("pairing")) {
+                            if r.click {
+                                let ask = if r.number.is_empty() { t.pair_ask.to_string() } else { format!("{}\n\n{}", t.pair_same, r.number) };
+                                crate::pair::answer(r.no, message_box(&ask, t.pair_title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES);
+                            } else {
+                                message_box(&format!("{}\n\n{}", t.pair_type, r.number), t.pair_title, MB_OK | MB_ICONINFORMATION);
+                            }
+                        }
+                    }
+                }
+                Notice::Done => {}
+                Notice::Expired if crate::ui::is_open() => crate::ui::post_notice(t.pair_expired_title, t.pair_expired),
+                Notice::Expired => notify(t.pair_expired_title, t.pair_expired),
+            }
+        }
         LinkEvent::AddressChange(n) => {
             use crate::address::Notice;
             if n == Notice::Changed {

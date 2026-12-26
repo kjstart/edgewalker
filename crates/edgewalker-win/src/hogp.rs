@@ -156,7 +156,7 @@ const WINRT_WAIT_SERVING: Duration = Duration::from_secs(3);
 
 /// Wait for a WinRT operation, but not forever: with a hung adapter it may
 /// never complete.
-fn wait_for<T: windows::core::RuntimeType + 'static>(op: IAsyncOperation<T>, limit: Duration) -> windows::core::Result<T> {
+pub fn wait_for<T: windows::core::RuntimeType + 'static>(op: IAsyncOperation<T>, limit: Duration) -> windows::core::Result<T> {
     let t0 = Instant::now();
     while op.Status()? == AsyncStatus::Started {
         if t0.elapsed() >= limit {
@@ -782,7 +782,7 @@ mod tests {
 }
 
 /// Last part of a device id (the device's Bluetooth address), for logs.
-fn addr_tail(id: &str) -> &str {
+pub fn addr_tail(id: &str) -> &str {
     id.rsplit('-').next().unwrap_or("?")
 }
 
@@ -1443,6 +1443,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let mut last_online: Vec<String> = Vec::new();
     let mut last_snapshot: Vec<(bool, bool)> = vec![(true, true)]; // forces the first report
     let mut last_pair_check = Instant::now();
+    let mut self_pair = crate::pair::SelfPair::default();
     let params_changed = Arc::new(AtomicBool::new(false));
     let mut watch = LinkWatch { devs: Default::default(), failed: Default::default(), params_changed: params_changed.clone() };
     // Experiment of 0.14.4: ask each device for ThroughputOptimized parameters
@@ -1621,13 +1622,14 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
         if let Ok(mut since) = PAIRING_SINCE.lock() {
             if !PAIRING.load(Ordering::SeqCst) {
                 *since = None;
-            } else if since.get_or_insert_with(Instant::now).elapsed() >= PAIRING_TIME {
+            } else if since.get_or_insert_with(Instant::now).elapsed() >= PAIRING_TIME && !crate::pair::busy() {
                 PAIRING.store(false, Ordering::SeqCst);
                 *since = None;
                 log(format!("pairing switched off: no device paired in {} s", PAIRING_TIME.as_secs()));
                 ev(LinkEvent::PairingTimedOut);
             }
         }
+        self_pair.follow(PAIRING.load(Ordering::SeqCst), ev);
         let cmds: Vec<HostCmd> = HOST_CMDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for cmd in cmds {
             match &cmd {

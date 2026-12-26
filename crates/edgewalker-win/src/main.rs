@@ -25,6 +25,8 @@ mod link;
 #[cfg(windows)]
 mod logfile;
 #[cfg(windows)]
+mod pair;
+#[cfg(windows)]
 #[cfg(windows)]
 mod recovery;
 #[cfg(windows)]

@@ -33,8 +33,9 @@ To type a device's startup password from this PC (for example at a Mac's disk-un
 
 1. Start Edgewalker. It lives in the notification area; with nothing paired it opens on the Pairing page.
 2. On the Mac: System Settings › Bluetooth › *Nearby Devices*, and connect to the entry with this PC's name that has a **Connect** button and the Bluetooth icon — not the one with a monitor icon.
-3. If macOS opens Keyboard Setup Assistant, close it.
-4. Name the Mac on the Pairing page, then set its display size on the Pointer page (System Settings › Displays shows it).
+3. Edgewalker shows a number. If the Mac shows the same one, click *Confirm* in Edgewalker and confirm on the Mac, within 25 s. Ignore a pairing notification from Windows.
+4. If macOS opens Keyboard Setup Assistant, close it.
+5. Name the Mac on the Pairing page, then set its display size on the Pointer page (System Settings › Displays shows it).
 
 After that it connects by itself. When a device has been away for more than 2 minutes, push the pointer against its edge or click it on the Home page; it reconnects within a few seconds.
 
@@ -43,7 +44,7 @@ After that it connects by itself. When a device has been away for more than 2 mi
 Before login, for example at the disk-unlock screen of a Mac, a device looks for a keyboard only at the Bluetooth address it had when it was paired. Windows changes that address regularly. To type the password from this PC:
 
 1. Switch on Pairing › *Fixed Bluetooth address* and allow administrator rights. Bluetooth restarts; all Bluetooth devices drop for a few seconds.
-2. If devices are paired already: click *Forget* for each, forget this PC on the device, and pair again. Keep the Windows Bluetooth settings window closed and confirm promptly on both sides.
+2. If devices are paired already: click *Forget* for each, forget this PC on the device, and pair again. Keep the Windows Bluetooth settings window closed while pairing.
 3. At the password screen the device reconnects by itself, or after you push the pointer against its edge or click it on the Home page.
 
 With a fixed address, nearby devices can recognise this PC. Switching it off restores the Windows default and needs a new pairing too. It is a Windows setting: switch it off before you uninstall Edgewalker if you do not want to keep it.
@@ -66,7 +67,7 @@ An iPhone works: typing as it is, and the pointer once *AssistiveTouch* is on (S
 | Pause / resume | Home › *Share keyboard and mouse* |
 | Start with Windows | Home › *Start with Windows* |
 | Reconnect a device that was away for more than 2 minutes | Push the pointer against its edge, or click it on Home |
-| How long this PC waits for an offline device | Pairing › *Advertising for offline devices*: *Smart* (up to 2 minutes, then up to 30 s whenever the pointer touches the device's edge), *Always* (more work for the Bluetooth adapter) or *Up to 2 min*. It ends 5 s after every paired device is connected |
+| How long this PC waits for an offline device | Pairing › *Advertising for offline devices*: *Smart* (up to 2 minutes, then up to 30 s whenever the pointer touches the device's edge), *Always* (more work for the Bluetooth adapter) or *Up to 2 min*. It ends 10 s after every paired device is connected |
 | Type the password of a restarted device | Pairing › *Fixed Bluetooth address* ([how](#a-device-that-restarts-and-waits-for-its-password)) |
 | Arrange the screens | Home: drag a device to where it sits on your desk |
 | Keep the pointer off a device that stays connected | Home: drag it away from the other screens; drag it back to use it again |
@@ -143,8 +144,9 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 
 1. 启动 Edgewalker。它常驻在通知区域；还没有配对设备时会直接打开“配对”页。
 2. 在 Mac 上打开 系统设置 › 蓝牙 ›“附近的设备”，连接名称是这台电脑、带**“连接”按钮**和蓝牙图标的那一项，不要选带显示器图标的那一项。
-3. 如果 macOS 弹出“键盘设置助理”，关掉它。
-4. 在“配对”页给这台 Mac 起个名字，再到“指针”页填它的显示器尺寸（Mac 的 系统设置 › 显示器 里能看到）。
+3. Edgewalker 会显示一个数字。如果与 Mac 上的相同，在 25 秒内点击 Edgewalker 里的“确认”，并在 Mac 上确认。Windows 的配对通知不用理会。
+4. 如果 macOS 弹出“键盘设置助理”，关掉它。
+5. 在“配对”页给这台 Mac 起个名字，再到“指针”页填它的显示器尺寸（Mac 的 系统设置 › 显示器 里能看到）。
 
 之后它会自动连接。设备离开超过 2 分钟后，把指针推到它那一侧的边界，或在主页点击它，几秒内就会重连。
 
@@ -153,7 +155,7 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 登录之前（例如 Mac 的磁盘解锁界面），设备只会按配对时的蓝牙地址寻找键盘，而 Windows 会定期更换这个地址。要用这台电脑输入密码：
 
 1. 打开“配对”页 ›“固定蓝牙地址”，并允许管理员权限。蓝牙会重启，所有蓝牙设备会断开几秒。
-2. 如果已有配对的设备：逐台点击“移除”，在设备上忽略这台电脑，然后重新配对。配对时请关闭 Windows 的蓝牙设置窗口，并在两边尽快确认。
+2. 如果已有配对的设备：逐台点击“移除”，在设备上忽略这台电脑，然后重新配对。配对时请关闭 Windows 的蓝牙设置窗口。
 3. 在密码界面，设备会自动重连；没有连上时，把指针推到它的边界，或在主页点击它。
 
 使用固定地址后，附近的设备能认出这台电脑。关闭后恢复 Windows 默认，同样需要重新配对。这是一项 Windows 设置：如果不想保留，请在卸载 Edgewalker 之前关闭。
@@ -176,7 +178,7 @@ iPhone 可以用：打字直接可用；打开“辅助触控”（设置 › �
 | 暂停 / 恢复 | 主页 ›“共享键盘和鼠标” |
 | 开机时启动 | 主页 ›“开机时启动” |
 | 重连离开超过 2 分钟的设备 | 把指针推到它的边界，或在主页点击它 |
-| 等待离线设备多久 | “配对”页 ›“设备掉线后的广播”：“智能”（最多 2 分钟，之后指针每次碰到设备边界再广播最多 30 秒）、“持续”（蓝牙适配器负担更重）或“最多 2 分钟”。所有已配对的设备都连上 5 秒后停止 |
+| 等待离线设备多久 | “配对”页 ›“设备掉线后的广播”：“智能”（最多 2 分钟，之后指针每次碰到设备边界再广播最多 30 秒）、“持续”（蓝牙适配器负担更重）或“最多 2 分钟”。所有已配对的设备都连上 10 秒后停止 |
 | 为重启的设备输入密码 | “配对”页 ›“固定蓝牙地址”（[方法](#设备重启后等待输入密码)） |
 | 排列屏幕 | 主页：把设备拖到它在桌上的实际位置 |
 | 限制指针通过的范围 | 主页：拖动黄线的一端；双击恢复 |

@@ -133,6 +133,11 @@ pub struct Text {
     /// name of a paired device whose real name is not known
     pub device: &'static str,
     pub pair_title: &'static str,
+    pub pair_same: &'static str,
+    pub pair_ask: &'static str,
+    pub pair_type: &'static str,
+    pub pair_expired_title: &'static str,
+    pub pair_expired: &'static str,
     /// `{name}`: this PC's name
     pub pair_steps: &'static str,
     pub forget_ask: &'static str,
@@ -182,12 +187,18 @@ static EN: Text = Text {
     this_pc: "this PC",
     device: "Device",
     pair_title: "Edgewalker — pair a device",
+    pair_same: "Same number on the device?",
+    pair_ask: "Pair this device?",
+    pair_type: "Type this number on the device:",
+    pair_expired_title: "Not confirmed in time",
+    pair_expired: "Connect again on the device.",
     pair_steps: "Pair a device with this PC (steps shown for a Mac)\n\n\
         1. On the device open System Settings › Bluetooth.\n\
         2. Under Nearby Devices find \"{name}\" with a Bluetooth icon and a Connect button, and click Connect.\n   \
         • Do NOT use the entry with a monitor icon (that pairs this PC as an audio device).\n   \
         • Entries showing Disconnect are not this one.\n\
-        3. If Keyboard Setup Assistant opens, close it.\n\n\
+        3. Edgewalker shows a number. If the device shows the same one, confirm on both.\n\
+        4. If Keyboard Setup Assistant opens, close it.\n\n\
         A notification appears here when the device is paired. Keep this window or not — pairing stays on for two minutes or until a device connects.",
     forget_ask: "Forget all paired devices?\n\nThis PC stops sending them keyboard and mouse input and removes them from Windows Bluetooth devices. Also remove this PC in the Bluetooth settings of each device (on a Mac: System Settings › Bluetooth › (i) › Forget This Device).",
     about_title: "About Edgewalker",
@@ -231,12 +242,18 @@ static ZH: Text = Text {
     this_pc: "这台电脑",
     device: "设备",
     pair_title: "Edgewalker — 配对设备",
+    pair_same: "设备上的数字相同吗？",
+    pair_ask: "与这台设备配对？",
+    pair_type: "在设备上输入这个数字：",
+    pair_expired_title: "超时未确认",
+    pair_expired: "请在设备上重新连接。",
     pair_steps: "将设备与这台电脑配对（以 Mac 为例）\n\n\
         1. 在设备上打开系统设置 › 蓝牙。\n\
         2. 在“附近的设备”中找到带蓝牙图标和“连接”按钮的“{name}”，点按“连接”。\n   \
         • 不要选带显示器图标的那一项，它会把这台电脑配对成音频设备。\n   \
         • 显示“断开连接”的项目也不是。\n\
-        3. 如果弹出“键盘设置助理”，请关闭它。\n\n\
+        3. Edgewalker 会显示一个数字。如果与设备上的相同，请在两边确认。\n\
+        4. 如果弹出“键盘设置助理”，请关闭它。\n\n\
         配对成功后，这里会显示通知。可以关闭此窗口，配对会等待两分钟，或到有设备连接为止。",
     forget_ask: "要移除所有已配对的设备吗？\n\n这台电脑将不再向它们发送键盘和鼠标输入，并把它们从 Windows 的蓝牙设备中删除。还需要在每台设备的蓝牙设置中移除这台电脑（Mac 上：系统设置 › 蓝牙 › (i) › 忽略此设备）。",
     about_title: "关于 Edgewalker",
@@ -291,7 +308,7 @@ mod tests {
     fn notifications_fit() {
         for l in [Lang::En, Lang::Zh] {
             let t = l.text();
-            for (title, body) in [(t.paired_title, t.paired_body), (t.adapter_title, t.adapter_body), (t.address_ready_title, t.address_ready), (t.address_changed_title, t.address_changed), (t.address_restart_title, t.address_restart), (t.address_failed_title, t.address_declined), (t.address_failed_title, t.address_failed)] {
+            for (title, body) in [(t.paired_title, t.paired_body), (t.pair_expired_title, t.pair_expired), (t.adapter_title, t.adapter_body), (t.address_ready_title, t.address_ready), (t.address_changed_title, t.address_changed), (t.address_restart_title, t.address_restart), (t.address_failed_title, t.address_declined), (t.address_failed_title, t.address_failed)] {
                 assert!(title.encode_utf16().count() <= 63, "{title}");
                 assert!(body.encode_utf16().count() <= 255, "{body}");
             }

@@ -68,6 +68,13 @@ Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidSt
 - The window's browser process exits: the window is made again, or only closed if that happens twice within 30 s.
 - After a crash, the next start restores the system cursors.
 
+## Pairing
+
+- In pairing mode the PC starts the pairing (`pair`): when an unpaired device connects over Bluetooth LE, the app calls `PairWithProtectionLevelAsync` with encryption and authentication. With the fixed address some devices do not start it themselves, and Windows' own pairing window makes the PC discoverable over classic Bluetooth, which the device may then pair with instead.
+- The trigger is a `DeviceWatcher` on Windows' connected LE devices, asked without an inquiry. It runs only in pairing mode. Devices that were connected before are left alone.
+- Nothing is accepted without the user: the window shows the number and waits up to 25 s (`CLICK_WAIT`; the device gives up after about 30 s). Cancel, closing the window, the time limit or switching pairing off refuses. The click goes from the window through `pair::answer` to the thread that holds Windows' request open. A number that has to be typed on the device is only shown. The number is never logged.
+- When the app's attempt fails, the reason is logged and Windows' own pairing remains possible.
+
 ## Fixed Bluetooth address
 
 - Windows advertises from a random address that changes about every 15 minutes and at a restart. A bonded device resolves it once its system runs, but the disk-unlock screen of a Mac connects a keyboard only at the address it had when it was paired.

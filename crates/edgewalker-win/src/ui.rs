@@ -358,6 +358,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 
 /// Close the WebView and destroy the window; it is made again on demand.
 fn close_window(h: HWND) {
+    crate::pair::window_closed();
     crate::app::stop_hotkey_recording();
     if let Some(u) = UI.with(|u| u.borrow_mut().take()) {
         unsafe {

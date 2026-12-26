@@ -28,6 +28,8 @@ pub enum LinkEvent {
     AdapterBack,
     /// Pairing switched itself off: no device was paired in time.
     PairingTimedOut,
+    /// A pairing the app started asks the user, or ended (see `pair`).
+    SelfPairing(crate::pair::Notice),
     /// Changing the Bluetooth address ended (see `address`).
     AddressChange(crate::address::Notice),
 }
