@@ -19,7 +19,7 @@ fn log(s: &str) {
 }
 
 /// The device's address in a WinRT id: `BluetoothLE#BluetoothLE<adapter>-<device>`.
-fn address_from_id(id: &str) -> Option<u64> {
+pub fn address_from_id(id: &str) -> Option<u64> {
     let (_, device) = id.strip_prefix("BluetoothLE#")?.rsplit_once('-')?;
     let mut addr = 0;
     let mut n = 0;

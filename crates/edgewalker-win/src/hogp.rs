@@ -528,6 +528,38 @@ fn unpair_windows(id: String) {
     });
 }
 
+/// Remove Windows' classic Bluetooth pairing with a device paired over
+/// Bluetooth LE, and keep the LE one. With the fixed address a LE pairing
+/// also yields a classic key on both sides, which this app has no use for.
+/// Once per device and run (again after a
+/// new pairing); only reads Windows' device list unless a classic pairing
+/// exists. `wait` lets a fresh pairing finish storing its keys first.
+fn drop_classic_pairing(id: &str, wait: Duration, again: bool) {
+    static DONE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    {
+        let mut done = DONE.lock().unwrap();
+        if done.iter().any(|d| d == id) {
+            if !again {
+                return;
+            }
+        } else {
+            done.push(id.to_string());
+        }
+    }
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        let le = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id.as_str())).ok().and_then(|op| op.join().ok());
+        let Some(a) = le.and_then(|d| d.BluetoothAddress().ok()) else { return };
+        let Some(c) = BluetoothDevice::FromBluetoothAddressAsync(a).ok().and_then(|op| op.join().ok()) else { return };
+        let Ok(p) = c.DeviceInformation().and_then(|d| d.Pairing()) else { return };
+        if p.IsPaired().unwrap_or(false) {
+            let r = p.UnpairAsync().and_then(|op| op.join()).and_then(|r| r.Status()).map(|s| format!("{s:?}"));
+            hlog(&format!("classic Bluetooth pairing with {} removed (the Bluetooth LE one stays): {r:?}", addr_tail(&id)));
+        }
+    });
+}
+
 /// Device objects of paired (and candidate) devices, held for the life of the
 /// link thread: dropping the last reference to a BluetoothLEDevice can make
 /// Windows close that link, so they are fetched once and kept. A status
@@ -1673,6 +1705,9 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                     log(format!("remembering paired device {id} ({} paired now)", p.hosts.len() + 1));
                     PAIRING.store(false, Ordering::SeqCst);
                     p.hosts.push(id.clone());
+                    drop_classic_pairing(&id, Duration::from_secs(3), true);
+                    let done = ev.clone();
+                    crate::host_key::paired(&id, move |e| done(e));
                     ev(LinkEvent::HidPaired(id));
                 }
             }
@@ -1761,6 +1796,9 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 // waits until the device has been online for PARAMS_AFTER.
                 let iv = dev.as_ref().and_then(|d| d.GetConnectionParameters().ok()).and_then(|c| c.ConnectionInterval().ok()).map(|i| i as f64 * 1.25);
                 log(format!("device connected: {:?} ({}) interval={:?} ms", names.get(id), addr_tail(id), iv));
+                drop_classic_pairing(id, Duration::from_secs(3), false);
+                let done = ev.clone();
+                crate::host_key::connected(id, move |e| done(e));
                 devs.insert(id.clone(), (dev, iv));
             }
             let changed = online != last_online || std::mem::take(&mut force_report);

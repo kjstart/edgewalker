@@ -305,10 +305,19 @@ pub fn apply(on: bool, owner: Option<HWND>, done: impl FnOnce(Notice) + Send + '
     }
 }
 
-/// Start this program as administrator and wait for its answer.
 fn elevated(what: &str, owner: HWND) -> Outcome {
-    let Ok(exe) = std::env::current_exe() else { return Outcome::Unknown(ERROR_FILE_NOT_FOUND.0) };
-    let (exe, args) = (HSTRING::from(exe.as_os_str()), HSTRING::from(format!("{ARG} {what}")));
+    match run_as_admin(&format!("{ARG} {what}"), owner) {
+        Ok(code) => Outcome::from_exit_code(code),
+        Err(e) if e == ERROR_CANCELLED.0 => Outcome::Declined,
+        Err(e) => Outcome::Unknown(e),
+    }
+}
+
+/// Start this program as administrator and wait for its exit code. Err: Windows
+/// error code, `ERROR_CANCELLED` when the user declined.
+pub fn run_as_admin(args: &str, owner: HWND) -> Result<u32, u32> {
+    let exe = std::env::current_exe().map_err(|_| ERROR_FILE_NOT_FOUND.0)?;
+    let (exe, args) = (HSTRING::from(exe.as_os_str()), HSTRING::from(args));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -326,15 +335,15 @@ fn elevated(what: &str, owner: HWND) -> Outcome {
             CoUninitialize();
         }
         if let Err(e) = r {
-            return if e.code() == ERROR_CANCELLED.to_hresult() { Outcome::Declined } else { Outcome::Unknown(e.code().0 as u32) };
+            return Err(if e.code() == ERROR_CANCELLED.to_hresult() { ERROR_CANCELLED.0 } else { e.code().0 as u32 });
         }
         let mut code = 0u32;
         let ended = WaitForSingleObject(info.hProcess, APPLY_TIME.as_millis() as u32) == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut code).is_ok();
         let _ = CloseHandle(info.hProcess);
         if ended {
-            Outcome::from_exit_code(code)
+            Ok(code)
         } else {
-            Outcome::Unknown(ERROR_TIMEOUT.0)
+            Err(ERROR_TIMEOUT.0)
         }
     }
 }

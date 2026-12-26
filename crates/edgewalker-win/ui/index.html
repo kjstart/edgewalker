@@ -78,10 +78,12 @@
   .lang option { background: Canvas; color: CanvasText; }
 
   /* pages */
-  /* Scrolls with the wheel, touch and keys when the window cannot grow
-     enough; no scrollbar is drawn. */
-  main { overflow-y: auto; padding: 22px 28px 28px 8px; scrollbar-width: none; }
-  main::-webkit-scrollbar { display: none; }
+  /* Scrolls when the window cannot grow enough (see `fit`). The room for the
+     thin scrollbar is kept free, so that the page does not shift. */
+  main {
+    overflow: hidden auto; padding: 22px 18px 28px 8px;
+    scrollbar-width: thin; scrollbar-color: var(--text-2) transparent; scrollbar-gutter: stable;
+  }
   section[hidden] { display: none; }
   h1 { font: 600 28px/1.2 "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif; margin: 0 0 4px; letter-spacing: -0.01em; }
   .lede { color: var(--text-2); margin: 0 0 20px; }
@@ -412,6 +414,10 @@
         <div class="label"><span data-i18n="fixedAddress"></span><small id="fixedAddressHint"></small></div>
         <button class="toggle" role="switch" id="fixedAddress" data-i18n-aria="fixedAddress"></button>
       </div>
+      <div class="row">
+        <div class="label"><span data-i18n="dropHostKey"></span><small data-i18n="dropHostKeyHint"></small></div>
+        <button class="toggle" role="switch" id="dropHostKey" data-i18n-aria="dropHostKey"></button>
+      </div>
     </div>
     <div id="guide" hidden>
       <h2 data-i18n="onTheDevice"></h2>
@@ -422,12 +428,9 @@
         <ol class="steps">
           <li data-i18n="step1"></li>
           <li data-i18n-html="step2"></li>
-          <li data-i18n-html="step3"></li>
-          <li data-i18n="step4"></li>
-          <li data-i18n="step5"></li>
-          <li data-i18n="step6"></li>
+          <li data-i18n="step3"></li>
         </ol>
-        <p class="note" data-i18n="pairAgain"></p>
+        <p class="note inset" style="padding-bottom:12px" data-i18n="pairAgain"></p>
       </div>
     </div>
     <p class="note" data-i18n="pairKeyboard"></p>
@@ -538,19 +541,17 @@ const TEXT = {
     confirmMoves: "Check that pointer movement arrives", confirmMovesHint: "On a slow link only the latest position is sent, so the pointer does not trail behind. Adds a few small Bluetooth packets while it moves.",
     advertise: "Advertising for offline devices", advSmart: "Smart", advAlways: "Always", advTimed: "Up to 2 min",
     advSmartHint: "Up to 2 minutes; up to 30 s more when the pointer touches the device's edge.", advAlwaysHint: "No limit. More work for the Bluetooth adapter.", advTimedHint: "After that, click the device on Home to reconnect.",
+    dropHostKey: "Keep Windows from connecting back", dropHostKeyHint: "Otherwise some devices show connected after a restart but don't respond.",
     fixedAddress: "Fixed Bluetooth address", fixedHintOff: "Needed to type a device's startup password. Best switched on before pairing.", fixedHintOn: "Restarted devices can reconnect before login.",
     pinSame: "Same number on the device?", pinNone: "Pair this device?", pinType: "Type this number on the device", confirm: "Confirm",
     fixedPairHint: "Keep the Windows Bluetooth settings window closed. Ignore Windows' pairing notification.",
     pairFirst: "Pair a device", pairAnother: "Pair another device",
     rename: "Rename", forget: "Forget",
     onTheDevice: "On the device (steps shown for a Mac)", pairWaiting: "Waiting for a device to connect…", pairTimedOut: "No device connected in time. Pairing stopped.", pairStop: "Stop pairing",
-    step1: "Turn Bluetooth off on every other device that is connected to this PC through Edgewalker. While one is connected, a new device can't find this PC.",
-    step2: "On the device you are pairing, open System Settings › Bluetooth. If <strong class=\"pcName\"></strong> is under My Devices, click (i) › Forget This Device, then turn Bluetooth off and on.",
-    step3: "Under Nearby Devices, find <strong class=\"pcName\"></strong> with a Bluetooth icon and click Connect. Skip the entry with a monitor icon: it pairs this PC as an audio device.",
-    step4: "Same number on both? Click Confirm here and on the device.",
-    step5: "If Keyboard Setup Assistant opens, close it.",
-    step6: "This page asks for a name for the device. Then turn Bluetooth back on on the other devices; they reconnect by themselves.",
-    pairAgain: "Pairing a device that is already in the list above? Click Forget on it first: that also removes it from Windows Bluetooth devices. If it shows a nameless “Bluetooth device” instead of this PC, an old pairing is still on this PC: Forget it here and start again.",
+    step1: "Turn Bluetooth off on other devices connected through Edgewalker.",
+    step2: "On the device: Bluetooth settings › Nearby Devices › <strong class=\"pcName\"></strong> with the Bluetooth icon, not the monitor icon › Connect.",
+    step3: "Same number on both? Confirm here and on the device.",
+    pairAgain: "Paired before? Forget it here and on the device first.",
     pairKeyboard: "A keyboard shared through Edgewalker should not also be paired to the same device on another channel: it lags on this PC.",
     // dialogs
     forgetTitle: "Forget {name}?", forgetBody: "This PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. On that device, also remove this PC in the Bluetooth settings before you pair it again.",
@@ -618,19 +619,17 @@ const TEXT = {
     confirmMoves: "确认设备收到指针移动", confirmMovesHint: "连接变慢时只发送最新位置，指针不会越拖越远。移动时会多发少量蓝牙数据。",
     advertise: "设备掉线后的广播", advSmart: "智能", advAlways: "持续", advTimed: "最多 2 分钟",
     advSmartHint: "最多 2 分钟；之后指针碰到设备边界，再广播最多 30 秒。", advAlwaysHint: "不限时，蓝牙适配器负担更重。", advTimedHint: "之后在主页点击设备重连。",
+    dropHostKey: "阻止 Windows 抢连", dropHostKeyHint: "否则部分设备重启后显示已连接，却无法使用。",
     fixedAddress: "固定蓝牙地址", fixedHintOff: "输入设备的启动密码需要它，最好在配对前打开。", fixedHintOn: "重启后的设备在登录前就能重连。",
     pinSame: "设备上的数字相同吗？", pinNone: "与这台设备配对？", pinType: "在设备上输入这个数字", confirm: "确认",
     fixedPairHint: "请关闭 Windows 的蓝牙设置窗口，忽略 Windows 的配对通知。",
     pairFirst: "配对设备", pairAnother: "配对另一台设备",
     rename: "重命名", forget: "移除",
     onTheDevice: "在设备上操作（以 Mac 为例）", pairWaiting: "正在等待设备连接…", pairTimedOut: "没有设备在限定时间内连接，配对已停止。", pairStop: "停止配对",
-    step1: "先关闭其他通过 Edgewalker 连接到这台电脑的设备的蓝牙。只要还有一台连着，新的设备就找不到这台电脑。",
-    step2: "在要配对的设备上打开系统设置 › 蓝牙。如果“我的设备”里有 <strong class=\"pcName\"></strong>，请点按 (i) › 忽略此设备，然后关闭再打开蓝牙。",
-    step3: "在“附近的设备”中找到带蓝牙图标的 <strong class=\"pcName\"></strong>，点按“连接”。不要选带显示器图标的那一项，它会把这台电脑配对成音频设备。",
-    step4: "两边数字相同时，在这里和设备上都点“确认”。",
-    step5: "如果弹出“键盘设置助理”，请关闭它。",
-    step6: "接着在本页为这台设备命名。然后重新打开其他设备的蓝牙，它们会自动连接。",
-    pairAgain: "要配对的设备已经在上面的列表中？请先点击它的“移除”，这也会把它从 Windows 的蓝牙设备中删除。如果它显示的是没有名称的“蓝牙设备”，而不是这台电脑，说明这台电脑上还留有旧的配对：请在这里移除后重新配对。",
+    step1: "先关掉其他已连接设备的蓝牙。",
+    step2: "在设备的蓝牙设置 ›“附近的设备”里，点带蓝牙图标（不是显示器图标）的 <strong class=\"pcName\"></strong> ›“连接”。",
+    step3: "两边数字相同，就在这里和设备上都点“确认”。",
+    pairAgain: "以前配过？先在这里和设备上都删除旧配对。",
     pairKeyboard: "通过 Edgewalker 共享的键盘，不要再用其他通道与同一台设备配对，否则在这台电脑上会有延迟。",
     // dialogs
     forgetTitle: "移除 {name}？", forgetBody: "这台电脑将不再向它发送键盘和鼠标输入，并把它从 Windows 的蓝牙设备中删除。重新配对之前，还需要在那台设备的蓝牙设置中移除这台电脑。",
@@ -1043,12 +1042,14 @@ function nudge(e) {
 
 const kbd = combo => `<span class="combo">` + combo.split("+").map(k => `<kbd>${k.trim().replace(/[<>&]/g, "")}</kbd>`).join(" + ") + `</span>`;
 
-// Ask the host window to grow so the visible page needs no scrollbar.
+// Ask the host window to grow so the visible page needs no scrollbar; it stops
+// at the work area of the monitor. One pixel more: heights are rounded.
 function fit() {
   const m = document.querySelector("main");
-  requestAnimationFrame(() => send("fit", { value: m.scrollHeight }));
+  requestAnimationFrame(() => { if (m.scrollHeight > m.clientHeight) send("fit", { value: m.scrollHeight + 1 }); });
 }
 
+let lastShape;
 function render(s) {
   document.body.classList.toggle("away", s.target === "remote"); // this PC's cursor is hidden then
   const first = !S, switched = document.documentElement.lang !== s.lang;
@@ -1079,6 +1080,7 @@ function render(s) {
   const adv = s.offlineAdvertising || "smart";
   document.querySelectorAll("#advertise button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === adv));
   $("advertiseHint").textContent = t({ smart: "advSmartHint", always: "advAlwaysHint", timed: "advTimedHint" }[adv]);
+  $("dropHostKey").setAttribute("aria-checked", !!s.dropHostKey);
   $("fixedAddress").setAttribute("aria-checked", !!s.fixedAddress);
   $("fixedAddress").disabled = !!s.fixedAddressBusy;
   $("fixedAddressHint").textContent = t(s.fixedAddress ? "fixedHintOn" : "fixedHintOff");
@@ -1093,11 +1095,14 @@ function render(s) {
   pairTick(s, macs.length);
   $("pairBtn").disabled = s.pairing;
   if (pendingName && macs.some(m => m.id === pendingName) && !$("nameBox").open) askName(pendingName);
-  if ($("guide").hidden !== !s.pairing) { $("guide").hidden = !s.pairing; if (!first) fit(); }
+  $("guide").hidden = !s.pairing;
 
   $("ver").textContent = t("version", { v: s.version }); $("logPath").textContent = s.logPath;
   layout();
-  if (first || switched) fit();
+  // Not for every state: the user may have made the window smaller.
+  const shape = [s.pairing, s.fixedAddress, macs.length].join();
+  if (first || switched || shape !== lastShape) fit();
+  lastShape = shape;
   adviseFixed();
 }
 
@@ -1108,6 +1113,7 @@ $("switchNow").onclick = () => send("switch");
 $("language").onchange = e => send("set", { key: "language", value: e.target.value });
 $("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });
 $("disableClassic").onclick = () => send("set", { key: "disableClassic", value: !(S && S.disableClassic) });
+$("dropHostKey").onclick = () => send("set", { key: "dropHostKey", value: !(S && S.dropHostKey) });
 $("confirmDelivery").onclick = () => send("set", { key: "confirmDelivery", value: !(S && S.confirmDelivery) });
 document.querySelectorAll("#advertise button").forEach(b => b.onclick = () => send("set", { key: "offlineAdvertising", value: b.dataset.mode }));
 // Once per run, before the first device is paired.

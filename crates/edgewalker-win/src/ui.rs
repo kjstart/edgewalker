@@ -20,6 +20,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const PAGE: &str = include_str!("../ui/index.html");
+const CLASS: PCWSTR = w!("EdgewalkerWindow");
 const PAGE_LANG: &str = "<html lang=\"en\">";
 
 /// The page in `lang`: its script picks the texts by `<html lang>` while it
@@ -90,6 +91,11 @@ pub fn window() -> Option<HWND> {
     UI.with(|u| u.borrow().as_ref().map(|u| u.hwnd))
 }
 
+/// The same, for other threads than the main one.
+pub fn find_window() -> Option<HWND> {
+    unsafe { FindWindowW(CLASS, None) }.ok()
+}
+
 /// Show a message with one button on the page. The window must be open.
 pub fn post_notice(title: &str, body: &str) {
     post(&serde_json::json!({ "notice": { "title": title, "body": body } }));
@@ -143,11 +149,10 @@ fn apply_frame_style(h: HWND) {
 fn create() -> windows::core::Result<()> {
     unsafe {
         let hinst = GetModuleHandleW(None)?;
-        let class = w!("EdgewalkerWindow");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
-            lpszClassName: class,
+            lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hIcon: LoadIconW(Some(HINSTANCE(hinst.0)), PCWSTR(1 as *const u16)).unwrap_or_default(),
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0),
@@ -155,7 +160,7 @@ fn create() -> windows::core::Result<()> {
         };
         RegisterClassW(&wc); // fails harmlessly when already registered
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
-        let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Edgewalker"), style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(hinst.into()), None)?;
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("Edgewalker"), style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(hinst.into()), None)?;
         // 960 x 800 at 100 %, scaled for the monitor and kept inside the work
         // area; the page then grows the height to fit (see `fit_height`).
         let dpi = GetDpiForWindow(h).max(96) as i32;

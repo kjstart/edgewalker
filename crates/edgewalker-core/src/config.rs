@@ -195,6 +195,11 @@ pub struct Settings {
     /// Ask the device to confirm pointer reports, and send only the latest
     /// position while it does not keep up.
     pub confirm_delivery: bool,
+    /// Remove Windows' copy of the identity key of a paired device that
+    /// connects from a public address, so that Windows does not connect to it.
+    pub drop_host_key: bool,
+    /// Devices whose key was removed since they were paired.
+    pub host_keys_dropped: Vec<String>,
 }
 
 impl Settings {
@@ -341,6 +346,7 @@ impl Settings {
     pub fn forget_hosts(&mut self) {
         self.hid_host = None;
         self.hid_hosts.clear();
+        self.host_keys_dropped.clear();
         self.host_names.clear();
         self.host_layout.clear();
         self.host_settings.clear();
@@ -353,6 +359,7 @@ impl Settings {
         v.retain(|h| h != id);
         self.hid_host = v.first().cloned();
         self.hid_hosts = v;
+        self.host_keys_dropped.retain(|h| h != id);
         self.host_names.remove(id);
         self.host_layout.remove(id);
         self.host_settings.remove(id);
@@ -388,6 +395,8 @@ impl Default for Settings {
             offline_advertising: OfflineAdvertising::Smart,
             disable_classic_services: true,
             confirm_delivery: true,
+            drop_host_key: true,
+            host_keys_dropped: Vec::new(),
         }
     }
 }
@@ -478,6 +487,14 @@ mod tests {
         // fields of removed features (0.16-0.18) do not stop a file from loading
         let s4: Settings = serde_json::from_str(r#"{"remote_edge":"Left","seam_cuts":[["a","b"]],"auto_reset_bluetooth":true,"idle_link_power_saving":true,"link_keepalive":true}"#).unwrap();
         assert_eq!((s4.remote_edge, s4.seam_cuts.len()), (Edge::Left, 1));
+        // the same for one of a test build of 0.36.0, and the settings after it
+        let s5: Settings = serde_json::from_str(r#"{"pair_in_app":false,"remote_edge":"Left"}"#).unwrap();
+        assert_eq!(s5.remote_edge, Edge::Left);
+        assert!(s5.drop_host_key && s5.host_keys_dropped.is_empty());
+        let mut s6: Settings = serde_json::from_str(r#"{"drop_host_key":false,"hid_hosts":["a","b"],"host_keys_dropped":["a","b"]}"#).unwrap();
+        assert!(!s6.drop_host_key);
+        s6.forget_host("a");
+        assert_eq!(s6.host_keys_dropped, ["b"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

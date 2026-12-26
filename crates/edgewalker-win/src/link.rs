@@ -32,6 +32,8 @@ pub enum LinkEvent {
     SelfPairing(crate::pair::Notice),
     /// Changing the Bluetooth address ended (see `address`).
     AddressChange(crate::address::Notice),
+    /// Windows' identity key of this device (id) is gone (see `host_key`).
+    HostKeyDropped(String),
 }
 
 #[derive(Debug, Clone, Default)]

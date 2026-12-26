@@ -728,6 +728,7 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "autostart": autostart_enabled(),
             "disableClassic": s.disable_classic_services,
             "confirmDelivery": s.confirm_delivery,
+            "dropHostKey": s.drop_host_key,
             "offlineAdvertising": s.offline_advertising,
             // "waiting", "stopped" (time limit) or null
             "reconnect": crate::hogp::reconnect_state(),
@@ -821,6 +822,15 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             crate::hogp::CONFIRM.store(on, Ordering::Relaxed);
             with_app(|a| {
                 a.settings.confirm_delivery = on;
+                save_settings(a);
+            });
+        }
+        ("set", Some("dropHostKey")) => {
+            let Some(on) = flag else { return };
+            crate::host_key::set_enabled(on);
+            log(format!("removing the identity keys of paired devices: {on}"));
+            with_app(|a| {
+                a.settings.drop_host_key = on;
                 save_settings(a);
             });
         }
@@ -1238,6 +1248,8 @@ fn on_link_event(ev: LinkEvent) {
                 crate::classic::disable_after_pairing(&id);
             }
             let r = with_app(|a| {
+                // The pairing stored its key again.
+                a.settings.host_keys_dropped.retain(|h| *h != id);
                 a.settings.add_host(id);
                 a.settings.save(&crate::config::path())
             });
@@ -1331,6 +1343,14 @@ fn on_link_event(ev: LinkEvent) {
                 Notice::Expired if crate::ui::is_open() => crate::ui::post_notice(t.pair_expired_title, t.pair_expired),
                 Notice::Expired => notify(t.pair_expired_title, t.pair_expired),
             }
+        }
+        LinkEvent::HostKeyDropped(id) => {
+            with_app(|a| {
+                if a.settings.hosts().contains(&id) && !a.settings.host_keys_dropped.contains(&id) {
+                    a.settings.host_keys_dropped.push(id);
+                    save_settings(a);
+                }
+            });
         }
         LinkEvent::AddressChange(n) => {
             use crate::address::Notice;
@@ -1586,6 +1606,7 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             }
             show_guide = pair;
             crate::hogp::CONFIRM.store(settings.confirm_delivery, Ordering::Relaxed);
+            crate::host_key::init(settings.drop_host_key, &settings.host_keys_dropped);
             crate::hogp::set_offline_advertising(settings.offline_advertising);
             crate::address::log_state();
             (

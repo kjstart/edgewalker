@@ -19,6 +19,7 @@ The PC is a Bluetooth LE HID-over-GATT peripheral. The device pairs with it like
 - `steady`: a device whose link drops twice within 10 s counts as offline until the link has held for 2 s (plus the 1 s debounce). Reports sent to a link that is down fail and make Windows connect to the device by itself, which adds duplicate links and disconnects on a struggling adapter.
 - `classic`: switches off the classic services Windows sets up for a newly paired device (`disable_classic_services`, on by default).
 - `address`: the fixed Bluetooth address (below).
+- `host_key`: keeps Windows from connecting out to a paired device (below).
 - `link`: events from the HID thread. `i18n`: languages. `config`, `logfile`: files in `%APPDATA%\Edgewalker`.
 - `selftest`: runs the hooks against a simulated device. It moves the real cursor.
 
@@ -51,7 +52,7 @@ Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidSt
 ## Recovery
 
 - Device disconnects, session locks or PC sleeps: input returns to the PC and held keys are released. A locked PC keeps the input until it is unlocked.
-- Adapter unplugged or missing at start: the service is published again when an adapter is there, with retries after 1 to 10 s. The app never resets the adapter to repair it: that made things worse. (Only the fixed-address switch restarts it, when the user asks.)
+- Adapter unplugged or missing at start: the service is published again when an adapter is there, with retries after 1 to 10 s. The app never resets the adapter to repair it: that made things worse. (Only the fixed-address switch restarts it, when the user asks, and removing a host's identity key switches the radio off and on once.)
 - Adapter hangs: often the only sign is an entry in the Windows System event log, so `adapter_watch` subscribes to it and the app warns the user.
 - After such an entry Windows can call a dead link connected, and notifications to it still complete. The router then takes the input back and holds every connected device (`Input::AdapterSilent`): the pointer does not cross to it until it reconnects, reads or writes something, or the switch hotkey is pressed. This only listens; asking the device made hangs worse.
 - The advertisement is made quiet, neither connectable nor discoverable, whenever nobody needs it (`advertise`). It is not stopped: that would withdraw the service from the connected devices.
@@ -84,6 +85,16 @@ Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidSt
 - With no device paired and the switch off, the Pairing page advises once per run to switch it on first.
 - Paired devices know the old address: after a change in either direction they must be paired again.
 - The advertisement then shares its address with the PC's classic Bluetooth. While the Windows Bluetooth settings window is open the PC is also visible there, and a device may try to pair over classic and fail. The Pairing page shows a hint.
+- With the fixed address a Bluetooth LE pairing also gives both sides a classic Bluetooth key (cross-transport key derivation). The app has no use for it and removes Windows' classic pairing with the device 3 s after a pairing, and once per run when a paired device connects (`drop_classic_pairing`); the Bluetooth LE pairing stays. This alone does not cure "connected but nothing works" (next section).
+
+## Windows connecting out to a device
+
+- While pairing, Windows stores the host's identity key (IRK). With it Windows recognizes the host's changing address and connects out to it by itself, as the Bluetooth LE central, whenever the host advertises and is not connected. Some hosts only use links they made themselves: they drop Windows' link after about 8 s as unused, Windows makes it again within a second, and the host never connects on its own. The app shows it as connected and nothing works.
+- The app therefore removes that key (`host_key`): the value `IRK` in the host's entry under `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Keys\<adapter>`, nothing else there. Only for a host that connects from a public address; Windows cannot recognize one with a random address (phones) without the key, so there it stays.
+- Switch: Pairing › *Keep Windows from connecting back* (`drop_host_key`, on by default). Off, the app neither removes keys nor restarts the radio, and restores nothing. Switched on again, it works when a paired host connects the next time.
+- When: 6 s after a pairing, and when a paired host connects that is not in the settings list `host_keys_dropped` yet. A new pairing stores the key again, so it takes the host off the list and repeats the removal. One attempt per host and run; if the user declines or it fails, the host stays off the list and the next run tries again. It waits while pairing is on.
+- Only SYSTEM can open these keys, so the app starts itself with `runas` and `--drop-host-key <12 hex digits>`; that instance uses the backup and restore privileges. Exit code 0: removed, 1: no such value, 2: no entry for the host, 3 and up: error. Key contents are never read or logged.
+- Windows keeps the key in memory. After a removal the app switches the Bluetooth radio off and on (`restart_radio`); all Bluetooth devices drop for a few seconds, and the service is published again if it was lost. Whether a radio switch is enough for Windows to forget the key is not proven yet.
 
 ## Languages
 
