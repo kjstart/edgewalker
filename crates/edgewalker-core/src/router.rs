@@ -122,6 +122,9 @@ pub enum Action {
     TargetChanged { target: Target, reason: Reason },
     /// The pointer moved from one device to another (layout screen index).
     ScreenChanged { screen: usize },
+    /// The pointer reached the PC's edge where this offline device (layout
+    /// screen index) is. Once per touch, not for every move along the edge.
+    OfflineTouched { screen: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +184,8 @@ pub struct Router {
     /// Devices connected when the adapter last went silent, without a sign of
     /// life since.
     doubtful: BTreeSet<usize>,
+    /// Offline device whose edge the pointer touches now (reported).
+    touched: Option<usize>,
 }
 
 const SETTLE_RADIUS: i32 = 64;
@@ -208,6 +213,7 @@ impl Router {
             last_remote: 1,
             settle: None,
             doubtful: BTreeSet::new(),
+            touched: None,
         }
     }
 
@@ -469,9 +475,11 @@ impl Router {
                     self.armed = true;
                 }
                 let local_button = self.buttons.values().any(|v| *v == Delivered::Local);
-                if !(self.cfg.edge_switching && self.armed && !local_button && self.can_go_remote()) {
+                if !(self.cfg.edge_switching && self.armed && !local_button && self.enabled && !self.locked) {
                     return;
                 }
+                let can_cross = self.can_go_remote();
+                let mut offline = None;
                 let pc = self.cfg.layout.screens[PC].rect;
                 for e in EDGES {
                     if self.dist_from_edge(e, x, y) > 0 {
@@ -479,14 +487,26 @@ impl Router {
                     }
                     let f = self.frac_along_edge(e, (x, y));
                     let Some((j, entry, pos)) = self.cfg.layout.neighbor(PC, e, pc.along(e, f)) else { continue };
-                    if j == PC || !self.cfg.layout.online(j) || self.doubtful.contains(&j) {
+                    if j == PC {
                         continue;
                     }
+                    if !self.cfg.layout.online(j) {
+                        offline.get_or_insert(j);
+                        continue;
+                    }
+                    if !can_cross || self.doubtful.contains(&j) {
+                        continue;
+                    }
+                    self.touched = None;
                     d.swallow = true;
                     // Resume at the same spot along the edge, slightly inside.
                     self.saved_local_pos = self.point_on_edge(e, f);
                     self.go_remote(j, entry, pos, true, now_ms, d);
                     return;
+                }
+                if offline != self.touched {
+                    self.touched = offline;
+                    d.actions.extend(offline.map(|screen| Action::OfflineTouched { screen }));
                 }
             }
             Target::Remote => {
@@ -710,6 +730,46 @@ mod tests {
         r.handle(Input::MouseMove { x: 1900, y: 5 }, 2060);
         r.handle(Input::MouseMove { x: 1919, y: 5 }, 2070);
         assert_eq!(r.target(), Target::Remote);
+    }
+
+    #[test]
+    fn touching_the_edge_of_an_offline_device_is_reported_once() {
+        let at = |r: &mut Router, x: i32, y: i32| {
+            let d = r.handle(Input::MouseMove { x, y }, 5000);
+            assert!(!d.swallow);
+            d.actions
+        };
+        let touch = vec![Action::OfflineTouched { screen: 1 }];
+        // no device connected at all, and another one connected
+        for link in [false, true] {
+            let mut r = Router::new(RouterConfig::default(), SCREEN);
+            if link {
+                r.handle(Input::RemoteStatus { accepting: true }, 0);
+            }
+            r.handle(Input::ScreenOnline { screen: 1, online: false }, 0);
+            assert_eq!(at(&mut r, 1919, 500), touch);
+            assert_eq!(at(&mut r, 1919, 501), [], "still there");
+            assert_eq!(at(&mut r, 1900, 501), []);
+            assert_eq!(at(&mut r, 1919, 501), touch, "a second touch");
+            // edges without a device
+            assert_eq!(at(&mut r, 0, 500), []);
+            assert_eq!(at(&mut r, 900, 0), []);
+            assert_eq!(at(&mut r, 900, 1079), []);
+            // not while dragging, paused or locked
+            r.handle(Input::Button { button: 0, down: true }, 0);
+            assert_eq!(at(&mut r, 1919, 500), []);
+            r.handle(Input::Button { button: 0, down: false }, 0);
+            r.handle(Input::SetEnabled(false), 0);
+            assert_eq!(at(&mut r, 1919, 500), []);
+            r.handle(Input::SetEnabled(true), 0);
+            r.handle(Input::Locked(true), 0);
+            assert_eq!(at(&mut r, 1919, 500), []);
+            r.handle(Input::Locked(false), 0);
+            assert_eq!(at(&mut r, 1919, 500), touch);
+        }
+        // an online device is not reported, also when it cannot be entered
+        let mut r = Router::new(RouterConfig::default(), SCREEN);
+        assert_eq!(at(&mut r, 1919, 500), []);
     }
 
     #[test]

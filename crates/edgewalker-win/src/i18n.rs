@@ -142,6 +142,17 @@ pub struct Text {
     pub already_running: &'static str,
     /// `{error}`: the technical reason, in English
     pub start_failed: &'static str,
+    // after the fixed Bluetooth address was switched
+    /// with no paired device
+    pub address_ready_title: &'static str,
+    pub address_ready: &'static str,
+    pub address_changed_title: &'static str,
+    pub address_changed: &'static str,
+    pub address_restart_title: &'static str,
+    pub address_restart: &'static str,
+    pub address_failed_title: &'static str,
+    pub address_declined: &'static str,
+    pub address_failed: &'static str,
     // shown on the Keyboard page
     pub hotkeys_same: &'static str,
     pub hotkey_refused: &'static str,
@@ -183,6 +194,15 @@ static EN: Text = Text {
     about_body: "Edgewalker {version}\n\nShare this PC's keyboard and mouse with another device over Bluetooth.\n\n© 2026 Alvin Liu. Released under the MIT License.\n{site}\n\nSource code and updates:\n{source}\n\nOpen the website?",
     already_running: "Edgewalker is already running. Use its icon in the notification area.",
     start_failed: "Edgewalker could not start:\n\n{error}\n\nIs Bluetooth on?",
+    address_ready_title: "Done",
+    address_ready: "You can pair your devices now.",
+    address_changed_title: "Pair your devices again",
+    address_changed: "The Bluetooth address has changed. Forget each device here, forget this PC on the device, then pair again.",
+    address_restart_title: "Restart Bluetooth",
+    address_restart: "The setting is saved, but Bluetooth did not restart. Turn Bluetooth off and on in Windows, or restart the PC. Then forget each device here and this PC on the device, and pair again.",
+    address_failed_title: "Nothing changed",
+    address_declined: "Administrator rights were not given.",
+    address_failed: "Windows did not accept the setting. The log has the reason.",
     hotkeys_same: "The two shortcuts must be different.",
     hotkey_refused: "Not saved: this shortcut can't be used.",
 };
@@ -223,6 +243,15 @@ static ZH: Text = Text {
     about_body: "Edgewalker {version}\n\n通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。\n\n© 2026 Alvin Liu。以 MIT 许可证发布。\n{site}\n\n源代码和更新：\n{source}\n\n要打开网站吗？",
     already_running: "Edgewalker 已在运行，请使用通知区域中的图标。",
     start_failed: "Edgewalker 无法启动：\n\n{error}\n\n蓝牙打开了吗？",
+    address_ready_title: "已完成",
+    address_ready: "现在可以配对设备了。",
+    address_changed_title: "请重新配对设备",
+    address_changed: "蓝牙地址已改变。请在这里移除每台设备，在设备上忽略这台电脑，然后重新配对。",
+    address_restart_title: "请重启蓝牙",
+    address_restart: "设置已保存，但蓝牙没有重启。请在 Windows 中关闭再打开蓝牙，或重启电脑。然后在这里移除每台设备，在设备上忽略这台电脑，再重新配对。",
+    address_failed_title: "没有改动",
+    address_declined: "没有获得管理员权限。",
+    address_failed: "Windows 没有接受这个设置，原因见日志。",
     hotkeys_same: "两个快捷键不能相同。",
     hotkey_refused: "未保存：这个快捷键无法使用。",
 };
@@ -262,7 +291,7 @@ mod tests {
     fn notifications_fit() {
         for l in [Lang::En, Lang::Zh] {
             let t = l.text();
-            for (title, body) in [(t.paired_title, t.paired_body), (t.adapter_title, t.adapter_body)] {
+            for (title, body) in [(t.paired_title, t.paired_body), (t.adapter_title, t.adapter_body), (t.address_ready_title, t.address_ready), (t.address_changed_title, t.address_changed), (t.address_restart_title, t.address_restart), (t.address_failed_title, t.address_declined), (t.address_failed_title, t.address_failed)] {
                 assert!(title.encode_utf16().count() <= 63, "{title}");
                 assert!(body.encode_utf16().count() <= 255, "{body}");
             }

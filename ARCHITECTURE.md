@@ -18,6 +18,7 @@ The PC is a Bluetooth LE HID-over-GATT peripheral. The device pairs with it like
 - `delivery`: does pointer movement arrive (`confirm_delivery`, on by default, switched on the Pairing page)? The battery level is an indication the device must answer; it travels behind the pointer reports, so an overdue answer shows a clogged link, which completed notifications do not. Pointer reports then wait and only the latest position follows, one report per answer until three answers in a row take less than 150 ms. The indication is published even when this is off. A device that never answers is not asked again.
 - `steady`: a device whose link drops twice within 10 s counts as offline until the link has held for 2 s (plus the 1 s debounce). Reports sent to a link that is down fail and make Windows connect to the device by itself, which adds duplicate links and disconnects on a struggling adapter.
 - `classic`: switches off the classic services Windows sets up for a newly paired device (`disable_classic_services`, on by default).
+- `address`: the fixed Bluetooth address (below).
 - `link`: events from the HID thread. `i18n`: languages. `config`, `logfile`: files in `%APPDATA%\Edgewalker`.
 - `selftest`: runs the hooks against a simulated device. It moves the real cursor.
 
@@ -50,13 +51,32 @@ Hook → `Router` → HID thread → `Receiver` (device screen model) → `HidSt
 ## Recovery
 
 - Device disconnects, session locks or PC sleeps: input returns to the PC and held keys are released. A locked PC keeps the input until it is unlocked.
-- Adapter unplugged or missing at start: the service is published again when an adapter is there, with retries after 1 to 10 s. The app never resets the adapter: that made things worse.
+- Adapter unplugged or missing at start: the service is published again when an adapter is there, with retries after 1 to 10 s. The app never resets the adapter to repair it: that made things worse. (Only the fixed-address switch restarts it, when the user asks.)
 - Adapter hangs: often the only sign is an entry in the Windows System event log, so `adapter_watch` subscribes to it and the app warns the user.
 - After such an entry Windows can call a dead link connected, and notifications to it still complete. The router then takes the input back and holds every connected device (`Input::AdapterSilent`): the pointer does not cross to it until it reconnects, reads or writes something, or the switch hotkey is pressed. This only listens; asking the device made hangs worse.
-- While every paired device is connected and pairing is off, the advertisement is neither connectable nor discoverable (`advertise`); `advertise_when_connected: true` in the settings file keeps it on.
+- The advertisement is made quiet, neither connectable nor discoverable, whenever nobody needs it (`advertise`). It is not stopped: that would withdraw the service from the connected devices.
+  - Every paired device connected for 10 s (`QUIET_AFTER`) and pairing off: quiet, in every mode below.
+  - A paired device offline: advertised for up to 2 minutes (`RECONNECT_TIME`), then quiet. The 2 minutes start at the start of the app, when a paired device goes offline, when a new device was paired, when the user clicks an offline device on the Home page, when the fixed address was switched, and when the setting below changes to or from `always`. Time the PC sleeps or has no adapter does not count.
+  - `offline_advertising` (Pairing page): `smart`, the default, adds the edge; `timed` does not; `always` has no limit.
+  - The edge: when the pointer reaches the part of a PC edge where it would cross to an offline device, it is advertised for up to 30 s (`EDGE_TIME`), unless the advertisement runs already; touching again does not prolong it. The router finds this in the same check as a crossing and reports it once per touch (`Action::OfflineTouched`); outside the mouse hook the app passes the device to the HID thread. Not while dragging, paused or locked. Only edges of the PC count: a device behind another one needs the click.
+  - Nothing else starts the reconnect advertisement.
+  - Pairing mode advertises for its own 120 s.
+  - If a connected device is lost within 5 s of going quiet, the advertisement stays normal until the adapter is replugged or the app restarts, also beyond the 2 minutes.
+  - After an adapter is replugged the service is published with a normal advertisement and goes quiet again at once if the 2 minutes were over.
+  - `advertise_when_connected: true` in the settings file switches all of this off.
 - Windows removes a hook: input returns to the PC and the hooks are installed again.
 - The window's browser process exits: the window is made again, or only closed if that happens twice within 30 s.
 - After a crash, the next start restores the system cursors.
+
+## Fixed Bluetooth address
+
+- Windows advertises from a random address that changes about every 15 minutes and at a restart. A bonded device resolves it once its system runs, but the disk-unlock screen of a Mac connects a keyboard only at the address it had when it was paired.
+- Pairing › *Fixed Bluetooth address* sets the DWORD `LEPrivacyMode` to 0 under `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters`; the PC then advertises from the adapter's own address. Off deletes the value, which is absent by default. The registry is the only record of the switch; `settings.json` does not have it.
+- The value is not documented by Microsoft. It was found by experiment and verified on Windows 11 build 26300 only; other builds may ignore it.
+- Writing it needs administrator rights, so the app starts itself with `runas` and `--fixed-address on|off`. That instance writes the value, restarts every present device with the Bluetooth port driver's interface (`pnputil /restart-device`), and reports with its exit code. Nothing else in the app restarts the adapter.
+- With no device paired and the switch off, the Pairing page advises once per run to switch it on first.
+- Paired devices know the old address: after a change in either direction they must be paired again.
+- The advertisement then shares its address with the PC's classic Bluetooth. While the Windows Bluetooth settings window is open the PC is also visible there, and a device may try to pair over classic and fail. The Pairing page shows a hint.
 
 ## Languages
 

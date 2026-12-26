@@ -31,6 +31,50 @@ pub enum Language {
     Auto,
 }
 
+/// How long to advertise for paired devices that are offline.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", from = "OfflineAdvertisingInFile")]
+pub enum OfflineAdvertising {
+    /// For a while, and again for a moment when the pointer touches the edge
+    /// where an offline device is.
+    #[default]
+    Smart,
+    /// Until all are connected.
+    Always,
+    /// For a while; then only when asked.
+    Timed,
+}
+
+impl OfflineAdvertising {
+    pub fn from_name(name: &str) -> Option<OfflineAdvertising> {
+        match name {
+            "smart" => Some(OfflineAdvertising::Smart),
+            "always" => Some(OfflineAdvertising::Always),
+            "timed" => Some(OfflineAdvertising::Timed),
+            _ => None,
+        }
+    }
+}
+
+/// It was a switch (`advertise_while_offline`) in early builds of 0.35.0.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OfflineAdvertisingInFile {
+    Switch(bool),
+    Name(String),
+}
+
+impl From<OfflineAdvertisingInFile> for OfflineAdvertising {
+    fn from(v: OfflineAdvertisingInFile) -> Self {
+        match v {
+            OfflineAdvertisingInFile::Switch(true) => OfflineAdvertising::Always,
+            OfflineAdvertisingInFile::Switch(false) => OfflineAdvertising::Smart,
+            // A typo does not stop the program from starting.
+            OfflineAdvertisingInFile::Name(n) => OfflineAdvertising::from_name(&n).unwrap_or_default(),
+        }
+    }
+}
+
 impl Language {
     /// The value with this name in the settings file; unlike loading a file,
     /// an unknown name is refused.
@@ -142,6 +186,9 @@ pub struct Settings {
     /// advertise neither connectable nor discoverable while every paired
     /// device is connected.
     pub advertise_when_connected: bool,
+    /// How long to advertise for paired devices that are offline.
+    #[serde(alias = "advertise_while_offline")]
+    pub offline_advertising: OfflineAdvertising,
     /// Switch off the classic Bluetooth services Windows sets up for a newly
     /// paired device.
     pub disable_classic_services: bool,
@@ -338,6 +385,7 @@ impl Default for Settings {
             seam_ranges: Vec::new(),
             language: Language::Auto,
             advertise_when_connected: false,
+            offline_advertising: OfflineAdvertising::Smart,
             disable_classic_services: true,
             confirm_delivery: true,
         }
@@ -421,6 +469,7 @@ mod tests {
         let s3: Settings = serde_json::from_str(r#"{"remote_edge":"Left","identity_secret":"00","trusted_peer":null}"#).unwrap();
         assert_eq!(s3.remote_edge, Edge::Left);
         assert!(!s3.advertise_when_connected);
+        assert_eq!(s3.offline_advertising, OfflineAdvertising::Smart);
         assert!(s3.disable_classic_services);
         assert!(s3.confirm_delivery);
         assert!(!serde_json::from_str::<Settings>(r#"{"confirm_delivery":false}"#).unwrap().confirm_delivery);
@@ -430,6 +479,22 @@ mod tests {
         let s4: Settings = serde_json::from_str(r#"{"remote_edge":"Left","seam_cuts":[["a","b"]],"auto_reset_bluetooth":true,"idle_link_power_saving":true,"link_keepalive":true}"#).unwrap();
         assert_eq!((s4.remote_edge, s4.seam_cuts.len()), (Edge::Left, 1));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn offline_advertising_names_and_the_old_switch() {
+        use OfflineAdvertising::*;
+        let load = |s: &str| serde_json::from_str::<Settings>(s).unwrap().offline_advertising;
+        assert_eq!(load(r#"{"advertise_while_offline":true}"#), Always);
+        assert_eq!(load(r#"{"advertise_while_offline":false}"#), Smart);
+        assert_eq!(load(r#"{"offline_advertising":"sometimes"}"#), Smart);
+        for (m, name) in [(Smart, "smart"), (Always, "always"), (Timed, "timed")] {
+            assert_eq!(OfflineAdvertising::from_name(name), Some(m));
+            let s = serde_json::to_string(&Settings { offline_advertising: m, ..Default::default() }).unwrap();
+            assert!(s.contains(&format!("\"offline_advertising\":\"{name}\"")) && !s.contains("advertise_while_offline"));
+            assert_eq!(load(&s), m);
+        }
+        assert_eq!(OfflineAdvertising::from_name("sometimes"), None);
     }
 
     #[test]

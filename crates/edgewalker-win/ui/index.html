@@ -118,6 +118,9 @@
   body.away, body.away * { cursor: none !important; }
   .scr.mac { border-color: var(--indigo-soft); cursor: grab; touch-action: none; }
   .scr.mac.off { border-style: dashed; box-shadow: none; opacity: .6; }
+  /* advertising has stopped: a click starts it again */
+  .scr.mac.stopped { cursor: pointer; opacity: .8; }
+  .scr.mac.stopped small { white-space: normal; line-height: 1.2; }
   /* placed away from the other screens: paired, but the pointer does not go there */
   .scr.mac.apart { border-color: var(--text-2); box-shadow: none; }
   .scr.dragging { opacity: .75; cursor: grabbing; z-index: 4; box-shadow: 0 14px 30px rgba(0, 0, 0, .3); }
@@ -196,6 +199,7 @@
   @media (prefers-color-scheme: dark) { .btn.danger { color: #ff99a4; } }
   .btn:disabled { opacity: .45; }
   .toggle { all: unset; box-sizing: border-box; width: 44px; height: 24px; border-radius: 12px; border: 1px solid var(--text-2); position: relative; flex: none; }
+  .toggle:disabled { opacity: .45; }
   .toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-2); transition: left .15s, background .15s; }
   .toggle[aria-checked="true"] { background: var(--indigo-soft); border-color: transparent; }
   .toggle[aria-checked="true"]::after { left: 22px; background: #fff; }
@@ -219,6 +223,7 @@
   .seg { display: flex; gap: 6px; }
   .seg button { border-radius: 5px; }
   .note { color: var(--text-2); font-size: 12px; margin: 8px 2px 0; }
+  .note.inset { margin: 0 16px; }
 
   ol.steps { margin: 0; padding: 4px 16px 8px 40px; }
   ol.steps li { padding: 8px 0; }
@@ -387,12 +392,21 @@
         <div class="label"><span data-i18n="confirmMoves"></span><small data-i18n="confirmMovesHint"></small></div>
         <button class="toggle" role="switch" id="confirmDelivery" data-i18n-aria="confirmMoves"></button>
       </div>
+      <div class="row">
+        <div class="label"><span data-i18n="advertise"></span><small id="advertiseHint"></small></div>
+        <div class="seg" id="advertise" role="group" data-i18n-aria="advertise"><button data-mode="smart" data-i18n="advSmart"></button><button data-mode="always" data-i18n="advAlways"></button><button data-mode="timed" data-i18n="advTimed"></button></div>
+      </div>
+      <div class="row">
+        <div class="label"><span data-i18n="fixedAddress"></span><small id="fixedAddressHint"></small></div>
+        <button class="toggle" role="switch" id="fixedAddress" data-i18n-aria="fixedAddress"></button>
+      </div>
     </div>
     <div id="guide" hidden>
       <h2 data-i18n="onTheDevice"></h2>
       <div class="panel">
         <div class="pairing-live"><span class="pulse"></span><span data-i18n="pairWaiting"></span>
           <span style="flex:1"></span><button class="btn" id="cancelPair" data-i18n="pairStop"></button></div>
+        <p class="note inset" id="fixedPairHint" data-i18n="fixedPairHint" hidden></p>
         <ol class="steps">
           <li data-i18n="step1"></li>
           <li data-i18n-html="step2"></li>
@@ -451,7 +465,7 @@ const TEXT = {
     language: "Language", langAuto: "Follow Windows",
     // words used on several pages
     thisPc: "This PC", device: "Device", allDevices: "All devices",
-    connected: "Connected", notConnected: "Not connected", offline: "offline", cancel: "Cancel",
+    connected: "Connected", notConnected: "Not connected", waiting: "Waiting…", clickReconnect: "Click to reconnect", offline: "offline", cancel: "Cancel",
     // Home
     homeLede: "The pointer moves on to the next screen where two screens touch (marked in yellow). Drag a device to put it where it sits on your desk, or away from the others to keep the pointer off it. Drag an end of a yellow line to shorten where the pointer crosses. Point at the line between two devices to stop the pointer crossing there.",
     share: "Share keyboard and mouse", shareHint: "When off, the pointer stays on this PC.",
@@ -465,7 +479,7 @@ const TEXT = {
     unusedTip: "Forget devices you don't use to keep the others responsive",
     screenApartAria: "{name}, connected, but the pointer does not go there. Arrow keys move it.",
     screenTitle: "Drag to move. Arrow keys move it too.", screenPcAria: "{name}, this PC",
-    screenOnAria: "{name}, connected. Arrow keys move it.", screenOffAria: "{name}, not connected. Arrow keys move it.",
+    screenOnAria: "{name}, connected. Arrow keys move it.", screenOffAria: "{name}, not connected. Arrow keys move it.", screenStoppedAria: "{name}, not connected. Press Enter to reconnect, arrow keys to move it.",
     seamOn: "Let the pointer cross here", seamOff: "Stop the pointer crossing here",
     endTitle: "Drag to choose where the pointer crosses. Double-click for the whole edge.", bothNames: "{a} and {b}",
     endLeft: "Left end of the crossing between {names}. Arrow keys move it.", endRight: "Right end of the crossing between {names}. Arrow keys move it.",
@@ -488,11 +502,15 @@ const TEXT = {
     change: "Change", hkNote: "A shortcut needs Ctrl, Alt, Shift or Win plus one other key.",
     hkPress: "Press the new shortcut…", hkRecording: "Press the keys together. Esc cancels.", hkAddMod: "Add Ctrl, Alt, Shift or Win to the key.",
     // Pairing
-    pairLedeNone: "Pair a device once; after that it connects by itself whenever Edgewalker runs.",
+    pairLedeNone: "Pair a device once; after that it connects by itself.",
     pairLedeSome: "Paired devices connect by themselves and stay connected. Keep only the ones you use.",
     pairedNone: "No paired devices", pairedOne: "1 device paired", pairedMany: "{n} devices paired",
     classicOff: "Turn off classic Bluetooth services of newly paired devices", classicOffHint: "Windows may set up audio and other classic Bluetooth services for a device paired here. Edgewalker does not use them.",
     confirmMoves: "Check that pointer movement arrives", confirmMovesHint: "On a slow link only the latest position is sent, so the pointer does not trail behind. Adds a few small Bluetooth packets while it moves.",
+    advertise: "Advertising for offline devices", advSmart: "Smart", advAlways: "Always", advTimed: "Up to 2 min",
+    advSmartHint: "Up to 2 minutes; up to 30 s more when the pointer touches the device's edge.", advAlwaysHint: "No limit. More work for the Bluetooth adapter.", advTimedHint: "After that, click the device on Home to reconnect.",
+    fixedAddress: "Fixed Bluetooth address", fixedHintOff: "Needed to type a device's startup password. Best switched on before pairing.", fixedHintOn: "Restarted devices can reconnect before login.",
+    fixedPairHint: "Keep the Windows Bluetooth settings window closed, and confirm promptly on both sides.",
     pairFirst: "Pair a device", pairAnother: "Pair another device",
     hasPointer: "Has the pointer", rename: "Rename", forget: "Forget",
     onTheDevice: "On the device (steps shown for a Mac)", pairWaiting: "Waiting for a device to connect…", pairTimedOut: "No device connected in time. Pairing stopped.", pairStop: "Stop pairing",
@@ -505,6 +523,11 @@ const TEXT = {
     pairKeyboard: "A keyboard shared through Edgewalker should not also be paired to the same device on another channel: it lags on this PC.",
     // dialogs
     forgetTitle: "Forget {name}?", forgetBody: "This PC stops sending it keyboard and mouse input and removes it from Windows Bluetooth devices. On that device, also remove this PC in the Bluetooth settings before you pair it again.",
+    adviseTitle: "Turn on the fixed address first?", adviseBody: "Without it, this keyboard may not work for a device's startup password. Turning it on later means pairing again.", turnOn: "Turn on", notNow: "Not now",
+    fixedOnTitle: "Use a fixed Bluetooth address?", fixedOffTitle: "Go back to a changing address?",
+    fixedOnBody: "Nearby devices can then recognise this PC. Windows asks for administrator rights and restarts Bluetooth: all Bluetooth devices drop for a few seconds. Every paired device must be paired again.",
+    fixedOffBody: "Restarted devices can then no longer reconnect before login. Windows asks for administrator rights and restarts Bluetooth: all Bluetooth devices drop for a few seconds. Every paired device must be paired again.",
+    proceed: "Continue", ok: "OK",
     nameTitle: "Name this device", nameBody: "Shown in Edgewalker only, to tell your devices apart.", nameAria: "Device name", later: "Later", save: "Save",
     // About
     version: "Version {v}", aboutLede: "Share this PC's keyboard and mouse with another device over Bluetooth. Nothing to install on the other side, no network needed.",
@@ -516,7 +539,7 @@ const TEXT = {
     language: "语言", langAuto: "跟随系统",
     // words used on several pages
     thisPc: "这台电脑", device: "设备", allDevices: "所有设备",
-    connected: "已连接", notConnected: "未连接", offline: "未连接", cancel: "取消",
+    connected: "已连接", notConnected: "未连接", waiting: "等待连接…", clickReconnect: "点击重连", offline: "未连接", cancel: "取消",
     // Home
     homeLede: "两个屏幕相接的地方（黄线）就是指针通过的地方。把设备拖到它在桌上的实际位置，拖离其他屏幕，指针就不会过去；拖动黄线的一端，可以缩短指针能通过的范围；把指针移到两台设备之间的线上，可以禁止指针从那里通过。",
     share: "共享键盘和鼠标", shareHint: "关闭后，指针只留在这台电脑上。",
@@ -530,7 +553,7 @@ const TEXT = {
     unusedTip: "移除不用的设备，其他设备会更流畅",
     screenApartAria: "{name}，已连接，但指针不会过去。按方向键移动。",
     screenTitle: "拖动可移动，也可以用方向键。", screenPcAria: "{name}，这台电脑",
-    screenOnAria: "{name}，已连接。按方向键移动。", screenOffAria: "{name}，未连接。按方向键移动。",
+    screenOnAria: "{name}，已连接。按方向键移动。", screenOffAria: "{name}，未连接。按方向键移动。", screenStoppedAria: "{name}，未连接。按回车键重连，按方向键移动。",
     seamOn: "允许指针从这里通过", seamOff: "禁止指针从这里通过",
     endTitle: "拖动可调整指针通过的范围，双击恢复整条边。", bothNames: "{a} 和 {b}",
     endLeft: "{names} 之间通过范围的左端。按方向键移动。", endRight: "{names} 之间通过范围的右端。按方向键移动。",
@@ -553,11 +576,15 @@ const TEXT = {
     change: "更改", hkNote: "快捷键需要包含 Ctrl、Alt、Shift 或 Win，再加一个其他按键。",
     hkPress: "请按新的快捷键…", hkRecording: "请同时按下这些键。按 Esc 取消。", hkAddMod: "请加上 Ctrl、Alt、Shift 或 Win。",
     // Pairing
-    pairLedeNone: "设备只需配对一次，之后 Edgewalker 运行时会自动连接。",
+    pairLedeNone: "设备只需配对一次，之后会自动连接。",
     pairLedeSome: "Edgewalker 运行时，已配对的设备会自动连接并一直保持，建议只保留在用的。",
     pairedNone: "没有已配对的设备", pairedOne: "已配对 1 台设备", pairedMany: "已配对 {n} 台设备",
     classicOff: "配对后关闭该设备在本机的经典蓝牙服务", classicOffHint: "Windows 可能会为在这里配对的设备装上音频等经典蓝牙服务，Edgewalker 用不到它们。",
     confirmMoves: "确认设备收到指针移动", confirmMovesHint: "连接变慢时只发送最新位置，指针不会越拖越远。移动时会多发少量蓝牙数据。",
+    advertise: "设备掉线后的广播", advSmart: "智能", advAlways: "持续", advTimed: "最多 2 分钟",
+    advSmartHint: "最多 2 分钟；之后指针碰到设备边界，再广播最多 30 秒。", advAlwaysHint: "不限时，蓝牙适配器负担更重。", advTimedHint: "之后在主页点击设备重连。",
+    fixedAddress: "固定蓝牙地址", fixedHintOff: "输入设备的启动密码需要它，最好在配对前打开。", fixedHintOn: "重启后的设备在登录前就能重连。",
+    fixedPairHint: "请关闭 Windows 的蓝牙设置窗口，并在两边尽快确认。",
     pairFirst: "配对设备", pairAnother: "配对另一台设备",
     hasPointer: "指针在这里", rename: "重命名", forget: "移除",
     onTheDevice: "在设备上操作（以 Mac 为例）", pairWaiting: "正在等待设备连接…", pairTimedOut: "没有设备在限定时间内连接，配对已停止。", pairStop: "停止配对",
@@ -570,6 +597,11 @@ const TEXT = {
     pairKeyboard: "通过 Edgewalker 共享的键盘，不要再用其他通道与同一台设备配对，否则在这台电脑上会有延迟。",
     // dialogs
     forgetTitle: "移除 {name}？", forgetBody: "这台电脑将不再向它发送键盘和鼠标输入，并把它从 Windows 的蓝牙设备中删除。重新配对之前，还需要在那台设备的蓝牙设置中移除这台电脑。",
+    adviseTitle: "先打开固定蓝牙地址？", adviseBody: "不打开，可能无法用这个键盘输入设备的启动密码。配对后再打开，要重新配对。", turnOn: "打开", notNow: "暂不",
+    fixedOnTitle: "使用固定的蓝牙地址？", fixedOffTitle: "恢复会变化的地址？",
+    fixedOnBody: "附近的设备将能认出这台电脑。Windows 会请求管理员权限并重启蓝牙，所有蓝牙设备会断开几秒。已配对的设备都要重新配对。",
+    fixedOffBody: "重启后的设备将不能在登录前重连。Windows 会请求管理员权限并重启蓝牙，所有蓝牙设备会断开几秒。已配对的设备都要重新配对。",
+    proceed: "继续", ok: "确定",
     nameTitle: "为这台设备命名", nameBody: "仅在 Edgewalker 中显示，用来区分多台设备。", nameAria: "设备名称", later: "以后再说", save: "保存",
     // About
     version: "版本 {v}", aboutLede: "通过蓝牙让另一台设备共用这台电脑的键盘和鼠标。对方无需安装任何软件，也不需要网络。",
@@ -599,19 +631,27 @@ function show(page) {
   document.querySelectorAll("nav button[data-page]").forEach(b => {
     if (b.dataset.page === page) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
+  adviseFixed();
 }
 document.querySelectorAll("nav button[data-page]").forEach(b => b.onclick = () => show(b.dataset.page));
 
 // confirm dialog
-function confirmBox(title, body, yes) {
+// `no`: the other button's text; null = only one button.
+function confirmBox(title, body, yes, no = t("cancel")) {
   return new Promise(res => {
     $("cTitle").textContent = title; $("cBody").textContent = body; $("cYes").textContent = yes;
     const d = $("confirm");
     $("cYes").onclick = () => { d.close(); res(true); };
     $("cNo").onclick = () => { d.close(); res(false); };
+    $("cNo").hidden = no === null; $("cNo").textContent = no || "";
     d.oncancel = () => res(false);
     d.showModal();
   });
+}
+// A message with one button; an open question is answered with "no".
+function noticeBox(n) {
+  if ($("confirm").open) $("cNo").click();
+  confirmBox(n.title, n.body, t("ok"), null);
 }
 
 // The arrangement: this PC and the paired Macs to scale, as on the desk.
@@ -811,9 +851,11 @@ function layout() {
     el.classList.toggle("mac", !r.pc);
     el.classList.toggle("off", !r.online);
     el.classList.toggle("apart", !!r.detached);
-    el.innerHTML = `<b>${esc(r.name)}</b><small>${t(r.pc ? "thisPc" : r.online ? "connected" : "notConnected")}</small>`;
-    el.title = r.pc ? "" : t("screenTitle");
-    el.setAttribute("aria-label", t(r.pc ? "screenPcAria" : r.detached && r.online ? "screenApartAria" : r.online ? "screenOnAria" : "screenOffAria", { name: r.name }));
+    const stopped = !r.pc && !r.online && S.reconnect === "stopped";
+    el.classList.toggle("stopped", stopped);
+    el.innerHTML = `<b>${esc(r.name)}</b><small>${t(r.pc ? "thisPc" : r.online ? "connected" : stopped ? "clickReconnect" : S.reconnect === "waiting" ? "waiting" : "notConnected")}</small>`;
+    el.title = r.pc ? "" : t(stopped ? "clickReconnect" : "screenTitle");
+    el.setAttribute("aria-label", t(r.pc ? "screenPcAria" : r.detached && r.online ? "screenApartAria" : r.online ? "screenOnAria" : stopped ? "screenStoppedAria" : "screenOffAria", { name: r.name }));
     setBox(el, r);
   }
   const focused = document.activeElement?.closest?.(".seam-group [data-focus]")?.dataset.focus; // redrawn below: keep focus
@@ -888,7 +930,7 @@ function startDrag(e, el = e.currentTarget) {
   const r = screens().find(x => x.key === id);
   if (!r) return;
   const sr = $("stage").getBoundingClientRect();
-  drag = { id, el, r, gx: (e.clientX - sr.left - view.ox) / view.k - r.x, gy: (e.clientY - sr.top - view.oy) / view.k - r.y, best: null };
+  drag = { id, el, r, gx: (e.clientX - sr.left - view.ox) / view.k - r.x, gy: (e.clientY - sr.top - view.oy) / view.k - r.y, best: null, sx: e.clientX, sy: e.clientY, moved: false };
   try { el.setPointerCapture(e.pointerId); } catch {}
   el.classList.add("dragging");
   el.addEventListener("pointermove", moveDrag);
@@ -898,6 +940,8 @@ function startDrag(e, el = e.currentTarget) {
 }
 function moveDrag(e) {
   if (!drag) return;
+  drag.moved ||= Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4;
+  if (!drag.moved && canWake(drag.r)) return; // a click, not a drag
   const sr = $("stage").getBoundingClientRect();
   const raw = { x: (e.clientX - sr.left - view.ox) / view.k - drag.gx, y: (e.clientY - sr.top - view.oy) / view.k - drag.gy };
   setBox(drag.el, { ...drag.r, ...raw });
@@ -909,16 +953,20 @@ function moveDrag(e) {
 }
 function endDrag(e) {
   if (!drag) return;
-  const { el, id, best, r } = drag;
+  const { el, id, best, r, moved } = drag;
   el.removeEventListener("pointermove", moveDrag);
   el.removeEventListener("pointerup", endDrag);
   el.removeEventListener("pointercancel", endDrag);
   el.classList.remove("dragging");
   $("ghost").hidden = true;
   drag = null;
-  if (best && e.type === "pointerup" && (Math.abs(best.x - r.x) > 0.5 || Math.abs(best.y - r.y) > 0.5)) moveMac(id, best);
+  if (!moved && e.type === "pointerup" && canWake(r)) reconnect();
+  else if (best && e.type === "pointerup" && (Math.abs(best.x - r.x) > 0.5 || Math.abs(best.y - r.y) > 0.5)) moveMac(id, best);
   layout();
 }
+// An offline device that is not waited for any more: a click waits again.
+const canWake = r => !r.online && S.reconnect === "stopped";
+function reconnect() { S.reconnect = "waiting"; send("reconnect"); }
 function moveMac(id, p) {
   const m = (S.macs || []).find(m => m.id === id);
   if (m) { m.x = Math.round(p.x); m.y = Math.round(p.y); m.detached = !!p.apart; }
@@ -928,6 +976,9 @@ function moveMac(id, p) {
 // last place on that side it goes off on its own.
 function nudge(e) {
   const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if ((e.key === "Enter" || e.key === " ") && !drag && canWake(screens().find(x => x.key === e.currentTarget.dataset.id) || { online: true })) {
+    e.preventDefault(); reconnect(); layout(); return;
+  }
   if (!dir || drag) return;
   e.preventDefault();
   const id = e.currentTarget.dataset.id, r = screens().find(x => x.key === id);
@@ -974,6 +1025,13 @@ function render(s) {
   $("autostart").setAttribute("aria-checked", !!s.autostart);
   $("disableClassic").setAttribute("aria-checked", !!s.disableClassic);
   $("confirmDelivery").setAttribute("aria-checked", !!s.confirmDelivery);
+  const adv = s.offlineAdvertising || "smart";
+  document.querySelectorAll("#advertise button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === adv));
+  $("advertiseHint").textContent = t({ smart: "advSmartHint", always: "advAlwaysHint", timed: "advTimedHint" }[adv]);
+  $("fixedAddress").setAttribute("aria-checked", !!s.fixedAddress);
+  $("fixedAddress").disabled = !!s.fixedAddressBusy;
+  $("fixedAddressHint").textContent = t(s.fixedAddress ? "fixedHintOn" : "fixedHintOff");
+  $("fixedPairHint").hidden = !s.fixedAddress;
   if (!recording) { $("kSwitch").innerHTML = kbd(s.switchHotkey); $("kPanic").innerHTML = kbd(s.panicHotkey); }
 
   const macs = s.macs || [];
@@ -988,6 +1046,7 @@ function render(s) {
   $("ver").textContent = t("version", { v: s.version }); $("logPath").textContent = s.logPath;
   layout();
   if (first || switched) fit();
+  adviseFixed();
 }
 
 // controls
@@ -998,6 +1057,19 @@ $("language").onchange = e => send("set", { key: "language", value: e.target.val
 $("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });
 $("disableClassic").onclick = () => send("set", { key: "disableClassic", value: !(S && S.disableClassic) });
 $("confirmDelivery").onclick = () => send("set", { key: "confirmDelivery", value: !(S && S.confirmDelivery) });
+document.querySelectorAll("#advertise button").forEach(b => b.onclick = () => send("set", { key: "offlineAdvertising", value: b.dataset.mode }));
+// Once per run, before the first device is paired.
+async function adviseFixed() {
+  if (!S || !S.adviseFixedAddress || $("pairing").hidden || document.querySelector("dialog[open]")) return;
+  S.adviseFixedAddress = false;
+  send("fixedAddressAdvised");
+  if (await confirmBox(t("adviseTitle"), t("adviseBody"), t("turnOn"), t("notNow")) && !S.fixedAddress) $("fixedAddress").click();
+}
+$("fixedAddress").onclick = async () => {
+  if (!S) return;
+  const on = !S.fixedAddress;
+  if (await confirmBox(t(on ? "fixedOnTitle" : "fixedOffTitle"), t(on ? "fixedOnBody" : "fixedOffBody"), t("proceed"))) send("set", { key: "fixedAddress", value: on });
+};
 $("swap").onclick = () => { const h = selHost(); if (h) { hostSet("swapAltWin", !h.swapAltWin); renderHost(); } };
 $("invertWheel").onclick = () => { const h = selHost(); if (h) { hostSet("invertWheel", !h.invertWheel); renderHost(); } };
 function numberSetting(input, range, key, min, max) {
@@ -1178,6 +1250,7 @@ window.chrome?.webview?.addEventListener("message", e => {
   const m = e.data;
   if (m.state) render(m.state);
   if (m.error) $("hkNote").textContent = m.error;
+  if (m.notice) noticeBox(m.notice);
   if (m.askName) askName(m.askName);
   if (m.page) show(m.page);
 });

@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use edgewalker_core::config::{Language, ModifierPreset, Settings};
+use edgewalker_core::config::{Language, ModifierPreset, OfflineAdvertising, Settings};
 use edgewalker_core::keymap::{hid_to_win_scancode, media, win_scancode_to_hid};
 use edgewalker_core::protocol::{Edge, KeyAction, Msg};
 use edgewalker_core::router::{Action, Decision, Input, Rect, Router, Target};
@@ -189,6 +189,7 @@ fn perform(d: Decision, in_hook: bool) {
             | Action::ReleaseLocalButtons(_)
             | Action::TargetChanged { .. }
             | Action::ScreenChanged { .. }
+            | Action::OfflineTouched { .. }
                 if in_hook =>
             {
                 // Keep the hook fast: no SendInput, shell or logging calls
@@ -229,6 +230,11 @@ fn perform(d: Decision, in_hook: bool) {
             Action::ScreenChanged { screen } => {
                 log(format!("pointer moved on to screen {screen}"));
                 update_tray();
+            }
+            Action::OfflineTouched { screen } => {
+                if let Some(id) = with_app(|a| a.router.layout().screens.get(screen)?.id.clone()).flatten() {
+                    crate::hogp::edge_touched(id);
+                }
             }
         }
     }
@@ -721,6 +727,12 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "autostart": autostart_enabled(),
             "disableClassic": s.disable_classic_services,
             "confirmDelivery": s.confirm_delivery,
+            "offlineAdvertising": s.offline_advertising,
+            // "waiting", "stopped" (time limit) or null
+            "reconnect": crate::hogp::reconnect_state(),
+            "fixedAddress": crate::address::is_fixed(),
+            "fixedAddressBusy": crate::address::busy(),
+            "adviseFixedAddress": crate::address::advise(s.hosts().len()),
         })
     })
 }
@@ -811,6 +823,21 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
                 save_settings(a);
             });
         }
+        ("set", Some("offlineAdvertising")) => {
+            let Some(m) = value.and_then(|v| v.as_str()).and_then(OfflineAdvertising::from_name) else { return };
+            crate::hogp::set_offline_advertising(m);
+            with_app(|a| {
+                a.settings.offline_advertising = m;
+                save_settings(a);
+            });
+        }
+        ("set", Some("fixedAddress")) => {
+            // The page has asked the user already.
+            let Some(on) = flag else { return };
+            crate::address::apply(on, crate::ui::window(), |n| post_link_event(LinkEvent::AddressChange(n)));
+        }
+        ("fixedAddressAdvised", _) => crate::address::ADVISED.store(true, Ordering::SeqCst),
+        ("reconnect", _) => crate::hogp::advertise_again("clicked on the Home page"),
         ("recordHotkeys", _) => {
             RECORDING_HOTKEY.store(flag.unwrap_or(false), Ordering::SeqCst);
         }
@@ -1276,6 +1303,25 @@ fn on_link_event(ev: LinkEvent) {
         }
         // The window shows it; the state goes out below.
         LinkEvent::PairingTimedOut => {}
+        LinkEvent::AddressChange(n) => {
+            use crate::address::Notice;
+            if n == Notice::Changed {
+                crate::hogp::advertise_again("Bluetooth was restarted");
+            }
+            let t = i18n::text();
+            let (title, body) = match n {
+                Notice::Changed if with_app(|a| a.settings.hosts().is_empty()).unwrap_or(false) => (t.address_ready_title, t.address_ready),
+                Notice::Changed => (t.address_changed_title, t.address_changed),
+                Notice::NeedsRestart => (t.address_restart_title, t.address_restart),
+                Notice::Declined => (t.address_failed_title, t.address_declined),
+                Notice::Failed => (t.address_failed_title, t.address_failed),
+            };
+            if crate::ui::is_open() {
+                crate::ui::post_notice(title, body);
+            } else {
+                notify(title, body);
+            }
+        }
     }
     update_tray();
 }
@@ -1511,6 +1557,8 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             }
             show_guide = pair;
             crate::hogp::CONFIRM.store(settings.confirm_delivery, Ordering::Relaxed);
+            crate::hogp::set_offline_advertising(settings.offline_advertising);
+            crate::address::log_state();
             (
                 crate::hogp::spawn(
                     crate::hogp::HogpParams {

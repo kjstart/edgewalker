@@ -10,11 +10,12 @@
 //! `--pair` mode is the PC discoverable; the first host that subscribes then
 //! is remembered, and afterwards reports go only to that host.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use edgewalker_core::config::OfflineAdvertising;
 use edgewalker_core::hid::{self, HidState, PointerMode, Report};
 use edgewalker_core::layout::{Layout, PC};
 use edgewalker_core::protocol::Msg;
@@ -26,7 +27,7 @@ use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows_future::{AsyncStatus, IAsyncOperation};
 
-use crate::advertise::{dropped, needed, AfterQuiet, Situation, WATCH};
+use crate::advertise::{self, Ask, dropped, needed, AfterQuiet, Reconnect, Situation, QUIET_AFTER, RECONNECT_TIME, WATCH};
 use crate::delivery::Delivery;
 use crate::steady::{Change, Steady};
 use crate::link::{from_buffer, to_buffer, LinkEvent, LinkHandle, LinkInfo, HostState};
@@ -852,6 +853,47 @@ pub const MIN_REPORT_INTERVAL_MS: f64 = 15.0;
 /// Let the device confirm pointer reports (see `delivery`); a setting.
 pub static CONFIRM: AtomicBool = AtomicBool::new(true);
 
+/// How long to advertise while a paired device is offline; a setting.
+pub static OFFLINE_ADVERTISING: Mutex<OfflineAdvertising> = Mutex::new(OfflineAdvertising::Smart);
+/// Somebody asked to advertise for the offline devices again.
+static ADVERTISE_ASKED: Mutex<Option<Ask>> = Mutex::new(None);
+/// For the window: `RECONNECT_*`.
+static RECONNECT: AtomicU8 = AtomicU8::new(RECONNECT_NONE);
+const RECONNECT_NONE: u8 = 0;
+const RECONNECT_WAITING: u8 = 1;
+const RECONNECT_STOPPED: u8 = 2;
+
+/// Advertise for the offline devices for another `RECONNECT_TIME`.
+pub fn advertise_again(why: &'static str) {
+    if let Ok(mut g) = ADVERTISE_ASKED.lock() {
+        *g = Some(Ask::Again(why));
+    }
+}
+
+pub fn set_offline_advertising(m: OfflineAdvertising) {
+    if let Ok(mut g) = OFFLINE_ADVERTISING.lock() {
+        *g = m;
+    }
+}
+
+/// The pointer touched the edge where this offline device is. `Reconnect`
+/// decides whether that matters.
+pub fn edge_touched(id: String) {
+    if let Ok(mut g) = ADVERTISE_ASKED.lock() {
+        g.get_or_insert(Ask::Edge(id));
+    }
+}
+
+/// Offline devices: "waiting" for them for a limited time, "stopped" when that
+/// is over, None without a limit or without offline devices.
+pub fn reconnect_state() -> Option<&'static str> {
+    match RECONNECT.load(Ordering::SeqCst) {
+        RECONNECT_WAITING => Some("waiting"),
+        RECONNECT_STOPPED => Some("stopped"),
+        _ => None,
+    }
+}
+
 /// When the keyboard hook last saw a key (for key-latency diagnostics).
 static KEY_HOOK_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -930,6 +972,9 @@ struct Advertiser<'a> {
 
 struct Quiet {
     since: Instant,
+    /// Paired devices, and those of them connected when it went quiet.
+    paired: usize,
+    before: usize,
     /// Report counters at that moment.
     ok: u64,
     errors: u64,
@@ -957,6 +1002,8 @@ struct Restore {
 /// What `serve` knows at a pass.
 struct Seen {
     when_connected: bool,
+    /// Advertising for offline devices (`Reconnect`).
+    reconnecting: bool,
     paired: usize,
     online: usize,
     linked: bool,
@@ -1031,7 +1078,7 @@ impl<'a> Advertiser<'a> {
                 }
                 (Ok(()), Some(q), _) => {
                     q.done = Some(now);
-                    log(format!("advertising quiet: all {} paired device(s) connected; status {status}", s.paired));
+                    log(format!("advertising quiet: {}/{} paired device(s) connected; status {status}", s.online, s.paired));
                 }
                 (Err(x), Some(q), _) => {
                     q.refused = true;
@@ -1050,13 +1097,17 @@ impl<'a> Advertiser<'a> {
             pairing,
             paired: s.paired,
             online: s.online,
-            all_online_for: self.all_online_since.map_or(Duration::ZERO, |t| t.elapsed()),
+            reconnecting: s.reconnecting,
+            // Already quiet (the time limit): no reason to get loud first.
+            all_online_for: if self.is_quiet() { QUIET_AFTER } else { self.all_online_since.map_or(Duration::ZERO, |t| t.elapsed()) },
             gave_up: *self.gave_up,
         });
         let Some(refused) = self.quiet.as_ref().map(|q| q.refused) else {
             if why.is_none() && self.call.is_none() && advertised(&self.pubd.hid.0) {
                 self.quiet = Some(Quiet {
                     since: now,
+                    paired: s.paired,
+                    before: s.online,
                     ok: s.notify_ok,
                     errors: s.notify_errors,
                     failing_since: None,
@@ -1107,11 +1158,16 @@ impl<'a> Advertiser<'a> {
         let status = self.status();
         let Some(q) = &mut self.quiet else { return };
         let since = q.since.elapsed();
+        if s.paired != q.paired {
+            // Forgotten by the user, not lost.
+            q.paired = s.paired;
+            q.before = q.before.min(s.online);
+        }
         if s.notify_errors > q.errors {
             q.failing_since.get_or_insert_with(Instant::now);
         }
         let completed = s.notify_ok - q.ok;
-        let a = AfterQuiet { since, paired: s.paired, online: s.online, linked: s.linked, completed, failing_for: q.failing_since.map(|t| t.elapsed()), outstanding: s.outstanding };
+        let a = AfterQuiet { since, before: q.before, online: s.online, linked: s.linked, completed, failing_for: q.failing_since.map(|t| t.elapsed()), outstanding: s.outstanding };
         if let Some(why) = dropped(&a) {
             *self.gave_up = true;
             log(format!("making the advertisement non-connectable drops the service on this system ({why} {:.1} s after the change); advertising stays normal for the rest of this run", since.as_secs_f64()));
@@ -1131,7 +1187,7 @@ impl<'a> Advertiser<'a> {
             q.report_logged = true;
             log(format!("advertising quiet: first report completed {:.1} s after the change", since.as_secs_f64()));
         }
-        if since >= WATCH && s.online >= s.paired && !q.kept_logged {
+        if since >= WATCH && s.online >= q.before && !q.kept_logged {
             q.kept_logged = true;
             log(format!("advertising quiet for {} s: {}/{} paired device(s) still subscribed; status {status}", WATCH.as_secs(), s.online, s.paired));
         }
@@ -1285,8 +1341,9 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
     let mut backoff = Backoff::default();
     let mut adv_gave_up = false;
     if !p.advertise_when_connected {
-        log("advertising goes quiet while every paired device is connected".into());
+        log(format!("advertising goes quiet while every paired device is connected; for an offline one it lasts up to {} s (setting: {:?})", RECONNECT_TIME.as_secs(), OFFLINE_ADVERTISING.lock().map(|g| *g).unwrap_or_default()));
     }
+    let mut reconnect = Reconnect::default();
     // Since when there has been no working service, and what was last said
     // about it.
     let mut down_since: Option<Instant> = None;
@@ -1317,7 +1374,7 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
                     down_since.get_or_insert_with(Instant::now);
                     say(format!("HID service published but not advertised yet: {:?}", pubd.hid.0.AdvertisementStatus().ok()));
                 }
-                let end = serve(&mut p, &out_rx, stop, &ev, log, &pubd, dirty, &mut adv_gave_up);
+                let end = serve(&mut p, &out_rx, stop, &ev, log, &pubd, dirty, &mut adv_gave_up, &mut reconnect);
                 match end {
                     End::Stopped => return,
                     End::Lost { why, live_for, adapter_gone: gone } => {
@@ -1361,12 +1418,13 @@ fn run(mut p: HogpParams, out_rx: std::sync::mpsc::Receiver<Msg>, stop: &AtomicB
 /// Serve the paired devices until the app closes or the service is lost. All
 /// connection state lives here, so a new service starts fresh; `p.hosts`
 /// (the paired devices) carries over.
-fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: &Ev, log: &dyn Fn(String), pubd: &Published, dirty: Arc<AtomicBool>, adv_gave_up: &mut bool) -> End {
+fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &AtomicBool, ev: &Ev, log: &dyn Fn(String), pubd: &Published, dirty: Arc<AtomicBool>, adv_gave_up: &mut bool, reconnect: &mut Reconnect) -> End {
+    reconnect.published();
     let mut health = Health::new(pubd);
     let mut adv = Advertiser::new(pubd, adv_gave_up);
     // For `adv`: paired devices connected at the last look, not debounced, and
     // whether one that is not subscribed any more still has its link.
-    let (mut raw_online, mut raw_linked) = (0usize, false);
+    let (mut raw_online, mut raw_linked) = (Vec::<String>::new(), false);
     let mut notify_ok = 0u64;
     let mut next_tick = Instant::now();
     let bounds = Bounds { x: 0.0, y: 0.0, w: p.screen_width as f64, h: p.screen_height as f64 };
@@ -1630,7 +1688,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             // it reconnects is handled once (a real disconnect of the pointer
             // device still returns the pointer within about a second).
             let raw: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode) && watch.live(h, &dirty, &pubd.chars)).cloned().collect();
-            raw_online = raw.len();
+            raw_online = raw.clone();
             raw_linked = adv.is_quiet() && p.hosts.iter().any(|h| !raw.contains(h) && watch.live(h, &dirty, &pubd.chars));
             let now = Instant::now();
             let mut online: Vec<String> = Vec::new();
@@ -1752,11 +1810,32 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             }
         }
 
+        let mode = if p.advertise_when_connected { OfflineAdvertising::Always } else { OFFLINE_ADVERTISING.lock().map(|g| *g).unwrap_or_default() };
+        let asked = ADVERTISE_ASKED.lock().ok().and_then(|mut g| g.take());
+        match reconnect.step(Instant::now(), &p.hosts, &raw_online, mode, asked.as_ref()) {
+            Some(advertise::Change::Start(why)) => match reconnect.limit() {
+                Some(t) => log(format!("reconnect advertisement started for up to {} s: {why}", t.as_secs())),
+                None => log(format!("reconnect advertisement started: {why}; no time limit")),
+            },
+            Some(advertise::Change::Stop(why)) => log(format!("reconnect advertisement stopped: {why}")),
+            None => {}
+        }
+        let state = if mode == OfflineAdvertising::Always || raw_online.len() >= p.hosts.len() {
+            RECONNECT_NONE
+        } else if reconnect.is_open() {
+            RECONNECT_WAITING
+        } else if PAIRING.load(Ordering::SeqCst) || *adv.gave_up {
+            RECONNECT_NONE // still advertised, for another reason
+        } else {
+            RECONNECT_STOPPED
+        };
+        RECONNECT.store(state, Ordering::SeqCst);
         adv.tick(
             &Seen {
                 when_connected: p.advertise_when_connected,
+                reconnecting: reconnect.is_open(),
                 paired: p.hosts.len(),
-                online: raw_online,
+                online: raw_online.len(),
                 linked: raw_linked,
                 notify_ok,
                 notify_errors,

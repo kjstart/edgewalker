@@ -3,6 +3,6 @@ resolver = "2"
 members = ["crates/edgewalker-core", "crates/edgewalker-win"]
 
 [workspace.package]
-version = "0.34.0"
+version = "0.35.0"
 edition = "2021"
 license = "MIT"

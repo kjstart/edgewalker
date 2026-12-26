@@ -85,6 +85,16 @@ pub fn ask_name(id: &str) {
     post(&serde_json::json!({ "askName": id }));
 }
 
+/// The window, if it is open.
+pub fn window() -> Option<HWND> {
+    UI.with(|u| u.borrow().as_ref().map(|u| u.hwnd))
+}
+
+/// Show a message with one button on the page. The window must be open.
+pub fn post_notice(title: &str, body: &str) {
+    post(&serde_json::json!({ "notice": { "title": title, "body": body } }));
+}
+
 /// Show an error line on the page (e.g. a rejected shortcut).
 pub fn post_error(msg: &str) {
     post(&serde_json::json!({ "error": msg }));
