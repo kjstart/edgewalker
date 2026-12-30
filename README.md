@@ -27,6 +27,8 @@ Needs Windows 10 or 11 with a Bluetooth LE adapter that can act as a peripheral,
 
 **Before you install:** a Bluetooth adapter can hang while it serves other devices. Seen so far with one USB adapter (Realtek RTL8761B), more often with two devices connected; built-in adapters have not been tested enough to say. A hang also stops the PC's own Bluetooth keyboard, mouse and headphones. A USB adapter works again after replugging; with built-in Bluetooth, expect to restart the PC. Edgewalker warns you when Windows reports it.
 
+**Bluetooth headsets:** a headset on the same adapter competes with the paired devices while its microphone is in use, and the pointer, the link and possibly the headset's own audio suffer. Edgewalker therefore pauses sharing for that time (Pairing page, on by default). So far this kept the audio clean in one real call, which is not proof. A headset with its own USB receiver is not affected.
+
 ## Pair a Mac
 
 To type a device's startup password from this PC (for example at a Mac's disk-unlock screen), first switch on Pairing › *Fixed Bluetooth address* ([more](#a-device-that-restarts-and-waits-for-its-password)); later it means pairing again.
@@ -137,6 +139,8 @@ MIT — see [LICENSE](LICENSE). © 2026 Alvin Liu · https://www.alvinliu.com
 需要 Windows 10 或 11、一个能作为外设工作的低功耗蓝牙适配器，以及 Microsoft Edge WebView2 运行时（Windows 11 自带）。
 
 **安装前请注意：** 蓝牙适配器在为其他设备服务时可能卡死。目前在一款 USB 适配器（Realtek RTL8761B）上遇到过，同时连两台设备时更常见；电脑自带的蓝牙测试得还不够，无法下结论。卡死时，这台电脑自己的蓝牙键盘、鼠标和耳机也会失灵。USB 适配器拔下重插即可恢复；自带的蓝牙可能需要重启电脑。Windows 报告卡死时，Edgewalker 会提醒你。
+
+**蓝牙耳机：** 耳机和已配对设备共用一个适配器时，麦克风一打开就会互相抢占，指针、连接，可能还有耳机的声音都会受影响。因此麦克风使用期间 Edgewalker 会暂停共享（配对页，默认打开）。目前只在一次实际通话中验证过声音正常，还不能算定论。用自带 USB 接收器的耳机不受影响。
 
 ## 配对 Mac
 

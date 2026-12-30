@@ -1054,6 +1054,8 @@ struct Seen {
     paired: usize,
     online: usize,
     linked: bool,
+    /// `headset::holds`.
+    headset: bool,
     notify_ok: u64,
     notify_errors: u64,
     outstanding: Option<Duration>,
@@ -1137,7 +1139,15 @@ impl<'a> Advertiser<'a> {
         }
         // Also while the call runs: the device may go before it returns.
         if self.is_quiet() {
-            self.watch(s, dirty, log);
+            if s.headset {
+                // Devices drop because of the voice link, not because of the
+                // quiet advertisement: judge by what comes after.
+                if let Some(q) = &mut self.quiet {
+                    (q.before, q.ok, q.errors, q.failing_since) = (q.before.min(s.online), s.notify_ok, s.notify_errors, None);
+                }
+            } else {
+                self.watch(s, dirty, log);
+            }
         }
         let why = needed(&Situation {
             when_connected: s.when_connected,
@@ -1148,6 +1158,7 @@ impl<'a> Advertiser<'a> {
             // Already quiet (the time limit): no reason to get loud first.
             all_online_for: if self.is_quiet() { QUIET_AFTER } else { self.all_online_since.map_or(Duration::ZERO, |t| t.elapsed()) },
             gave_up: *self.gave_up,
+            headset: s.headset,
         });
         let Some(refused) = self.quiet.as_ref().map(|q| q.refused) else {
             if why.is_none() && self.call.is_none() && advertised(&self.pubd.hid.0) {
@@ -1546,6 +1557,9 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     // Links that keep dropping count as offline until they hold (`steady`).
     let mut steady: std::collections::HashMap<String, Steady> = Default::default();
     let mut force_report = false;
+    // A headset microphone is in use (`headset`), and whether a device was
+    // connected since it came into use: then advertise for it afterwards.
+    let (mut held, mut held_had) = (false, false);
     // Re-run the connection-state pass at this instant (debounce, retries).
     let mut recheck_at: Option<Instant> = None;
     let mut last_status_check = Instant::now();
@@ -1737,6 +1751,32 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             recheck_at = None;
             dirty.store(true, Ordering::SeqCst);
         }
+        // A headset microphone in use: let go of the devices until it is free.
+        let holds = crate::headset::holds();
+        if holds != held {
+            held = holds;
+            dirty.store(true, Ordering::SeqCst);
+            if held {
+                held_had = !raw_online.is_empty();
+                // Nothing stays pressed on the device that has the input.
+                if let (Some(_), Some((kb, rel, abs))) = (&connected, &clients) {
+                    for r in hid.release_all() {
+                        let client = match r {
+                            Report::Keyboard(_) => Some(kb),
+                            Report::MouseRel(_) => rel.as_ref(),
+                            Report::MouseAbs(_) => abs.as_ref(),
+                            Report::Consumer(_) => media_client.as_ref(),
+                        };
+                        if let Some(c) = client {
+                            send(&r, c, &mut inflight, &mut notify_errors);
+                        }
+                    }
+                }
+                log("headset microphone in use: the devices are left alone until it is free".into());
+            } else if std::mem::take(&mut held_had) && raw_online.len() < p.hosts.len() {
+                advertise_again("the headset microphone is free again");
+            }
+        }
         // The pointer device's link state, at most 10 times a second.
         let mut target_down = false;
         if last_status_check.elapsed() >= Duration::from_millis(100) {
@@ -1786,8 +1826,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 if let Some(due) = link.steady_at() {
                     recheck_at = Some(recheck_at.map_or(due, |t| t.min(due)));
                 }
-                let is = raw.contains(h) && !link.unsteady();
-                let settled = if link.unsteady() {
+                let is = raw.contains(h) && !link.unsteady() && !held;
+                let settled = if link.unsteady() || held {
                     flips.remove(h);
                     true // offline at once
                 } else if is == was {
@@ -1860,7 +1900,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 connected = None;
                 let _ = model.on_link_down();
                 hid.release_all();
-                log("the device with the pointer disconnected".into());
+                log(if held { "the input is back on this PC" } else { "the device with the pointer disconnected" }.into());
                 if let Some(op) = check_op.take() {
                     let _ = op.Cancel();
                     log("delivery check: withdrawn, the device is gone".into());
@@ -1888,7 +1928,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             } else if online.is_empty() && link_up {
                 link_up = false;
                 let _ = model.set_accepting(false);
-                ev(LinkEvent::Down("no paired device connected".into()));
+                ev(LinkEvent::Down(if held { "headset microphone in use" } else { "no paired device connected" }.into()));
             }
             let active = connected.as_ref().map(|(id, _)| id.clone());
             let snapshot: Vec<HostState> = p
@@ -1917,7 +1957,8 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             Some(advertise::Change::IdleDrop) => log("reconnect advertisement not started: the device went offline while idle (it may be asleep); touch its edge or click it".into()),
             None => {}
         }
-        let state = if mode == OfflineAdvertising::Always || raw_online.len() >= p.hosts.len() {
+        held_had |= held && !raw_online.is_empty();
+        let state = if held || mode == OfflineAdvertising::Always || raw_online.len() >= p.hosts.len() {
             RECONNECT_NONE
         } else if reconnect.is_open() {
             RECONNECT_WAITING
@@ -1935,6 +1976,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
                 paired: p.hosts.len(),
                 online: raw_online.len(),
                 linked: raw_linked,
+                headset: held,
                 notify_ok,
                 notify_errors,
                 outstanding: inflight.front().map(|(_, sent_at, _)| sent_at.elapsed()),

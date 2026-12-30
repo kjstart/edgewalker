@@ -407,6 +407,10 @@
         <button class="toggle" role="switch" id="confirmDelivery" data-i18n-aria="confirmMoves"></button>
       </div>
       <div class="row">
+        <div class="label"><span data-i18n="headsetPause"></span><small data-i18n="headsetPauseHint"></small></div>
+        <button class="toggle" role="switch" id="pauseForHeadset" data-i18n-aria="headsetPause"></button>
+      </div>
+      <div class="row">
         <div class="label"><span data-i18n="advertise"></span><small id="advertiseHint"></small></div>
         <div class="seg" id="advertise" role="group" data-i18n-aria="advertise"><button data-mode="smart" data-i18n="advSmart"></button><button data-mode="always" data-i18n="advAlways"></button><button data-mode="timed" data-i18n="advTimed"></button></div>
       </div>
@@ -535,6 +539,8 @@ const TEXT = {
     pairedNone: "No paired devices", pairedOne: "1 device paired", pairedMany: "{n} devices paired",
     classicOff: "Turn off classic Bluetooth services of newly paired devices", classicOffHint: "Windows may set up audio and other classic Bluetooth services for a device paired here. Edgewalker does not use them.",
     confirmMoves: "Check that pointer movement arrives", confirmMovesHint: "On a slow link only the latest position is sent, so the pointer does not trail behind. Adds a few small Bluetooth packets while it moves.",
+    headsetPause: "Pause while a Bluetooth headset microphone is in use", headsetPauseHint: "The input stays on this PC and devices are not asked to reconnect, so the headset gets more of the adapter. Headsets on their own USB receiver do not count.",
+    linkHeadset: "Paused: a Bluetooth headset microphone is in use",
     advertise: "Advertising for offline devices", advSmart: "Smart", advAlways: "Always", advTimed: "Up to 2 min",
     advSmartHint: "After a drop while in use: up to 2 minutes. Otherwise when the pointer touches the device's edge: up to 30 s.", advAlwaysHint: "No limit. More work for the Bluetooth adapter.", advTimedHint: "After that, click the device on Home to reconnect.",
    
@@ -613,6 +619,8 @@ const TEXT = {
     pairedNone: "没有已配对的设备", pairedOne: "已配对 1 台设备", pairedMany: "已配对 {n} 台设备",
     classicOff: "配对后关闭该设备在本机的经典蓝牙服务", classicOffHint: "Windows 可能会为在这里配对的设备装上音频等经典蓝牙服务，Edgewalker 用不到它们。",
     confirmMoves: "确认设备收到指针移动", confirmMovesHint: "连接变慢时只发送最新位置，指针不会越拖越远。移动时会多发少量蓝牙数据。",
+    headsetPause: "蓝牙耳机麦克风使用时暂停共享", headsetPauseHint: "键鼠留在本机，也不让设备重连，把适配器让给耳机。用自带 USB 接收器的耳机不算。",
+    linkHeadset: "已暂停：蓝牙耳机麦克风正在使用",
     advertise: "设备掉线后的广播", advSmart: "智能", advAlways: "持续", advTimed: "最多 2 分钟",
     advSmartHint: "使用中掉线：广播最多 2 分钟。其余情况：指针碰到设备边界时广播最多 30 秒。", advAlwaysHint: "不限时，蓝牙适配器负担更重。", advTimedHint: "之后在主页点击设备重连。",
    
@@ -1064,6 +1072,7 @@ function render(s) {
   document.querySelectorAll(".pcName").forEach(e => e.textContent = s.computerName);
   const link = s.adapterSilent ? ["warn", t("adapterSilent")]
     : s.pairing ? ["warn", t("linkPairing")] : !s.paired ? ["warn", t("pairedNone")]
+    : s.headsetHold ? ["warn", t("linkHeadset")]
     : s.connected ? ["ok", t("linkConnected")] : ["", t("linkWaiting")];
   $("linkDot").className = "dot " + link[0]; $("linkText").textContent = link[1];
   $("targetText").textContent = !s.enabled ? t("paused")
@@ -1078,6 +1087,7 @@ function render(s) {
   $("autostart").setAttribute("aria-checked", !!s.autostart);
   $("disableClassic").setAttribute("aria-checked", !!s.disableClassic);
   $("confirmDelivery").setAttribute("aria-checked", !!s.confirmDelivery);
+  $("pauseForHeadset").setAttribute("aria-checked", !!s.pauseForHeadset);
   const adv = s.offlineAdvertising || "smart";
   document.querySelectorAll("#advertise button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === adv));
   $("advertiseHint").textContent = t({ smart: "advSmartHint", always: "advAlwaysHint", timed: "advTimedHint" }[adv]);
@@ -1114,6 +1124,7 @@ $("language").onchange = e => send("set", { key: "language", value: e.target.val
 $("autostart").onclick = () => send("set", { key: "autostart", value: !(S && S.autostart) });
 $("disableClassic").onclick = () => send("set", { key: "disableClassic", value: !(S && S.disableClassic) });
 $("confirmDelivery").onclick = () => send("set", { key: "confirmDelivery", value: !(S && S.confirmDelivery) });
+$("pauseForHeadset").onclick = () => send("set", { key: "pauseForHeadset", value: !(S && S.pauseForHeadset) });
 document.querySelectorAll("#advertise button").forEach(b => b.onclick = () => send("set", { key: "offlineAdvertising", value: b.dataset.mode }));
 // Once per run, before the first device is paired.
 async function adviseFixed() {

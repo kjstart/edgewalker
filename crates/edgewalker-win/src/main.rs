@@ -17,6 +17,8 @@ mod classic;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod headset;
+#[cfg(windows)]
 mod hogp;
 #[cfg(windows)]
 #[cfg(windows)]

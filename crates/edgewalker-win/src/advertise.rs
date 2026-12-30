@@ -50,6 +50,8 @@ pub struct Situation {
     pub all_online_for: Duration,
     /// Going quiet did harm before: not again until the adapter is replugged.
     pub gave_up: bool,
+    /// A headset microphone is in use (`headset`): no device is waited for.
+    pub headset: bool,
 }
 
 /// Why the service should be advertised normally now; None = go quiet.
@@ -60,6 +62,8 @@ pub fn needed(s: &Situation) -> Option<&'static str> {
         Some("quiet does not work here")
     } else if s.pairing {
         Some("pairing mode is on")
+    } else if s.headset {
+        None
     } else if s.paired == 0 {
         Some("no paired device")
     } else if s.online < s.paired {
@@ -230,7 +234,7 @@ pub fn dropped(a: &AfterQuiet) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    const QUIET: Situation = Situation { when_connected: false, pairing: false, paired: 2, online: 2, reconnecting: true, all_online_for: QUIET_AFTER, gave_up: false };
+    const QUIET: Situation = Situation { when_connected: false, pairing: false, paired: 2, online: 2, reconnecting: true, all_online_for: QUIET_AFTER, gave_up: false, headset: false };
     const MS: Duration = Duration::from_millis(1);
 
     #[test]
@@ -238,6 +242,16 @@ mod tests {
         assert_eq!(needed(&QUIET), None);
         assert_eq!(needed(&Situation { paired: 1, online: 1, ..QUIET }), None);
         assert!(needed(&Situation { all_online_for: QUIET_AFTER - MS, ..QUIET }).is_some());
+    }
+
+    #[test]
+    fn a_headset_microphone_keeps_it_quiet_for_offline_devices_too() {
+        let held = Situation { headset: true, ..QUIET };
+        assert_eq!(needed(&Situation { online: 1, ..held }), None);
+        assert_eq!(needed(&Situation { all_online_for: Duration::ZERO, ..held }), None);
+        // Pairing is the user's own wish, and `gave_up` says quiet breaks things.
+        assert_eq!(needed(&Situation { pairing: true, ..held }), Some("pairing mode is on"));
+        assert!(needed(&Situation { gave_up: true, ..held }).is_some());
     }
 
     #[test]

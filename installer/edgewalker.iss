@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for the Edgewalker installer.
 ; Compile from the repository root:
-;   iscc /DAppVersion=1.0.0 installer\edgewalker.iss
+;   iscc /DAppVersion=1.1.0 installer\edgewalker.iss
 ; Expects target\release\edgewalker.exe to exist. Output: dist\Edgewalker-<version>-setup.exe
 ;
 ; Per-user install (no administrator rights): the app keeps its settings in

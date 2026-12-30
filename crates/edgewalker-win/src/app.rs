@@ -728,6 +728,8 @@ pub fn ui_state() -> Option<serde_json::Value> {
             "autostart": autostart_enabled(),
             "disableClassic": s.disable_classic_services,
             "confirmDelivery": s.confirm_delivery,
+            "pauseForHeadset": s.pause_for_headset,
+            "headsetHold": crate::headset::holds(),
             "offlineAdvertising": s.offline_advertising,
             // "waiting", "stopped" (time limit) or null
             "reconnect": crate::hogp::reconnect_state(),
@@ -822,6 +824,14 @@ pub fn on_ui_command(cmd: &str, key: Option<&str>, value: Option<&serde_json::Va
             crate::hogp::CONFIRM.store(on, Ordering::Relaxed);
             with_app(|a| {
                 a.settings.confirm_delivery = on;
+                save_settings(a);
+            });
+        }
+        ("set", Some("pauseForHeadset")) => {
+            let Some(on) = flag else { return };
+            crate::headset::ENABLED.store(on, Ordering::Relaxed);
+            with_app(|a| {
+                a.settings.pause_for_headset = on;
                 save_settings(a);
             });
         }
@@ -1476,6 +1486,12 @@ fn reload_live_settings() {
 }
 
 fn watchdog() {
+    // The window says why no device is there; nothing else reports this.
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let held = crate::headset::holds();
+    if HELD.swap(held, Ordering::Relaxed) != held {
+        update_tray();
+    }
     reload_live_settings();
     let suspect = with_app(|a| {
         if a.router.target() != Target::Remote {
@@ -1587,6 +1603,8 @@ fn run_backend(args: &[String], selftest: Option<SelfTest>) -> Result<(), String
             }
             show_guide = pair;
             crate::hogp::CONFIRM.store(settings.confirm_delivery, Ordering::Relaxed);
+            crate::headset::ENABLED.store(settings.pause_for_headset, Ordering::Relaxed);
+            crate::headset::watch();
             crate::hogp::set_offline_advertising(settings.offline_advertising);
             crate::address::log_state();
             (

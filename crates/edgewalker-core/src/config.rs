@@ -195,6 +195,9 @@ pub struct Settings {
     /// Ask the device to confirm pointer reports, and send only the latest
     /// position while it does not keep up.
     pub confirm_delivery: bool,
+    /// Send nothing and wait for no device while the microphone of a
+    /// Bluetooth headset is in use.
+    pub pause_for_headset: bool,
 }
 
 impl Settings {
@@ -388,6 +391,7 @@ impl Default for Settings {
             offline_advertising: OfflineAdvertising::Smart,
             disable_classic_services: true,
             confirm_delivery: true,
+            pause_for_headset: true,
         }
     }
 }
@@ -472,6 +476,8 @@ mod tests {
         assert_eq!(s3.offline_advertising, OfflineAdvertising::Smart);
         assert!(s3.disable_classic_services);
         assert!(s3.confirm_delivery);
+        assert!(s3.pause_for_headset);
+        assert!(!serde_json::from_str::<Settings>(r#"{"pause_for_headset":false}"#).unwrap().pause_for_headset);
         assert!(!serde_json::from_str::<Settings>(r#"{"confirm_delivery":false}"#).unwrap().confirm_delivery);
         assert!(!serde_json::from_str::<Settings>(r#"{"disable_classic_services":false}"#).unwrap().disable_classic_services);
         assert!(serde_json::from_str::<Settings>(r#"{"advertise_when_connected":true}"#).unwrap().advertise_when_connected);
