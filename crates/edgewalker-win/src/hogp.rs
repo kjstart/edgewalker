@@ -136,7 +136,8 @@ type Ev = Arc<dyn Fn(LinkEvent) + Send + Sync>;
 
 struct Chars {
     keyboard: GattLocalCharacteristic,
-    mouse_abs: GattLocalCharacteristic,
+    /// Absent in relative mode.
+    mouse_abs: Option<GattLocalCharacteristic>,
     /// Absent in `AbsoluteOnly` mode (single-mouse report map).
     mouse_rel: Option<GattLocalCharacteristic>,
     /// Media keys. A device paired before 0.29 may not subscribe to it.
@@ -358,7 +359,12 @@ fn publish(p: &HogpParams, dirty: Arc<AtomicBool>, log: &dyn Fn(String)) -> Resu
         "LED output report",
     )?;
     add_report_reference(&led, hid::KEYBOARD_REPORT_ID, 2, prot)?;
-    let (mouse_abs, la) = input_report(&svc, hid::MOUSE_ABS_REPORT_ID, 7, prot, dirty.clone())?;
+    let (mouse_abs, la) = if p.pointer_mode == PointerMode::Relative {
+        (None, Arc::new(Mutex::new(vec![0u8; 7])))
+    } else {
+        let (c, l) = input_report(&svc, hid::MOUSE_ABS_REPORT_ID, 7, prot, dirty.clone())?;
+        (Some(c), l)
+    };
     let (mouse_rel, lr) = if p.pointer_mode == PointerMode::AbsoluteOnly {
         (None, Arc::new(Mutex::new(vec![0u8; 7])))
     } else {
@@ -845,10 +851,10 @@ fn subscribed_ids(c: &GattLocalCharacteristic) -> Vec<String> {
 }
 
 /// True when `id` subscribed to every input report it will be sent.
-fn fully_subscribed(c: &Chars, id: &str, mode: PointerMode) -> bool {
+fn fully_subscribed(c: &Chars, id: &str) -> bool {
     let h = Some(id.to_string());
     host_client(&c.keyboard, &h).is_some()
-        && (mode == PointerMode::Relative || host_client(&c.mouse_abs, &h).is_some())
+        && c.mouse_abs.as_ref().is_none_or(|r| host_client(r, &h).is_some())
         && c.mouse_rel.as_ref().is_none_or(|r| host_client(r, &h).is_some())
 }
 
@@ -976,14 +982,17 @@ fn host_params(id: &str) -> Option<HostParams> {
     HOST_PARAMS.lock().ok()?.as_ref()?.get(id).copied()
 }
 
-fn lookup_clients(c: &Chars, host: &str, mode: PointerMode) -> Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> {
+fn lookup_clients(c: &Chars, host: &str) -> Option<(GattSubscribedClient, Option<GattSubscribedClient>, Option<GattSubscribedClient>)> {
     let h = Some(host.to_string());
     let kb = host_client(&c.keyboard, &h)?.0;
     let rel = match &c.mouse_rel {
         Some(r) => Some(host_client(r, &h)?.0),
         None => None,
     };
-    let abs = if mode != PointerMode::Relative { Some(host_client(&c.mouse_abs, &h)?.0) } else { None };
+    let abs = match &c.mouse_abs {
+        Some(r) => Some(host_client(r, &h)?.0),
+        None => None,
+    };
     Some((kb, rel, abs))
 }
 
@@ -1653,7 +1662,10 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
     let send = |r: &Report, client: &GattSubscribedClient, inflight: &mut std::collections::VecDeque<_>, errs: &mut u64| {
         let (c, bytes, slot): (&GattLocalCharacteristic, Vec<u8>, usize) = match r {
             Report::Keyboard(b) => (&pubd.chars.keyboard, b.to_vec(), 0),
-            Report::MouseAbs(b) => (&pubd.chars.mouse_abs, b.to_vec(), 1),
+            Report::MouseAbs(b) => match &pubd.chars.mouse_abs {
+                Some(c) => (c, b.to_vec(), 1),
+                None => return,
+            },
             Report::MouseRel(b) => match &pubd.chars.mouse_rel {
                 Some(c) => (c, b.to_vec(), 2),
                 None => return,
@@ -1789,7 +1801,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             forgotten.retain(|id| subs.contains(id));
             // Pairing: the first new host that subscribed to everything is added.
             if PAIRING.load(Ordering::SeqCst) {
-                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id, p.pointer_mode) && watch.live(id, &dirty, &pubd.chars)).cloned() {
+                if let Some(id) = subs.iter().find(|id| !p.hosts.contains(id) && !forgotten.contains(*id) && fully_subscribed(&pubd.chars, id) && watch.live(id, &dirty, &pubd.chars)).cloned() {
                     log(format!("remembering paired device {id} ({} paired now)", p.hosts.len() + 1));
                     PAIRING.store(false, Ordering::SeqCst);
                     p.hosts.push(id.clone());
@@ -1810,7 +1822,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             // counts once it has held for DEBOUNCE, so a device that flaps while
             // it reconnects is handled once (a real disconnect of the pointer
             // device still returns the pointer within about a second).
-            let raw: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h, p.pointer_mode) && watch.live(h, &dirty, &pubd.chars)).cloned().collect();
+            let raw: Vec<String> = p.hosts.iter().filter(|h| fully_subscribed(&pubd.chars, h) && watch.live(h, &dirty, &pubd.chars)).cloned().collect();
             raw_online = raw.clone();
             raw_linked = adv.is_quiet() && p.hosts.iter().any(|h| !raw.contains(h) && watch.live(h, &dirty, &pubd.chars));
             let now = Instant::now();
@@ -2205,7 +2217,7 @@ fn serve(p: &mut HogpParams, out_rx: &std::sync::mpsc::Receiver<Msg>, stop: &Ato
             log(format!("{}: {}x{} scale {:.2} reverse scrolling {}", names.get(&host_id).cloned().unwrap_or_default(), hp.width, hp.height, hp.scale, hp.invert_wheel));
         }
         if clients.is_none() {
-            clients = lookup_clients(&pubd.chars, &host_id, p.pointer_mode);
+            clients = lookup_clients(&pubd.chars, &host_id);
             if clients.is_none() {
                 // Re-check the subscriptions soon, not on every pass.
                 let due = Instant::now() + Duration::from_millis(100);

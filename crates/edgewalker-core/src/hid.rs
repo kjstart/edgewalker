@@ -24,7 +24,7 @@ pub const ABS_MAX: u16 = 32767;
 pub const HID_INFORMATION: [u8; 4] = [0x11, 0x01, 0x00, 0x03];
 
 #[rustfmt::skip]
-const KEYBOARD_AND_ABS_MOUSE: &[u8] = &[
+const KEYBOARD: &[u8] = &[
     // ---- Keyboard, report 1: modifiers, reserved, 6 keys; LED output ----
     0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, KEYBOARD_REPORT_ID,
     0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
@@ -36,6 +36,10 @@ const KEYBOARD_AND_ABS_MOUSE: &[u8] = &[
     0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xE7, 0x00,
     0x05, 0x07, 0x19, 0x00, 0x29, 0xE7, 0x81, 0x00, // 6-key array
     0xC0,
+];
+
+#[rustfmt::skip]
+const ABS_MOUSE: &[u8] = &[
     // ---- Mouse, report 2: absolute X/Y ----
     0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, MOUSE_ABS_REPORT_ID,
     0x09, 0x01, 0xA1, 0x00,
@@ -75,11 +79,13 @@ const CONSUMER: &[u8] = &[
     0xC0,
 ];
 
-/// The HID report descriptor for a pointer mode. `AbsoluteOnly` declares a
-/// single (absolute) mouse so buttons, wheel and motion all come from one
-/// device; the other modes declare both an absolute and a relative mouse.
+/// Only declare collections used by this mode.
+/// The hybrid Absolute mode still uses both reports.
 pub fn report_map(mode: PointerMode) -> Vec<u8> {
-    let mut v = KEYBOARD_AND_ABS_MOUSE.to_vec();
+    let mut v = KEYBOARD.to_vec();
+    if mode != PointerMode::Relative {
+        v.extend_from_slice(ABS_MOUSE);
+    }
     if mode != PointerMode::AbsoluteOnly {
         v.extend_from_slice(REL_MOUSE);
     }
@@ -92,10 +98,9 @@ pub fn report_map(mode: PointerMode) -> Vec<u8> {
 pub enum PointerMode {
     /// Absolute motion; buttons/wheel (and drags) on the relative mouse.
     Absolute,
-    /// Relative mouse only is used; the controller estimates the position.
+    /// Only the relative mouse is advertised. The controller estimates its position.
     Relative,
-    /// Experimental: one absolute mouse carries motion, buttons and wheel
-    /// (needs re-pairing when switching to or from it: the report map differs).
+    /// One absolute mouse carries motion, buttons and wheel.
     AbsoluteOnly,
 }
 
@@ -354,6 +359,33 @@ mod tests {
         assert_eq!(b.len(), 3, "keyboard, one mouse, media keys");
         assert_eq!(b[&CONSUMER_REPORT_ID], 2 * 8);
         assert_eq!(b[&MOUSE_ABS_REPORT_ID], 7 * 8);
+    }
+
+    #[test]
+    fn relative_mode_declares_only_the_relative_mouse() {
+        let map = report_map(PointerMode::Relative);
+        let bits = input_bits(&map);
+        assert_eq!(bits.len(), 3);
+        assert_eq!(bits[&KEYBOARD_REPORT_ID], 64);
+        assert_eq!(bits[&MOUSE_REL_REPORT_ID], 56);
+        assert_eq!(bits[&CONSUMER_REPORT_ID], 16);
+        assert!(!bits.contains_key(&MOUSE_ABS_REPORT_ID));
+    }
+
+    #[test]
+    fn relative_buttons_and_wheel_use_the_relative_report() {
+        let mut h = HidState::new(PointerMode::Relative, B, false);
+        for button in [0, 1] {
+            for down in [true, false] {
+                let mask = if down { 1 << button } else { 0 };
+                assert_eq!(h.apply(Inject::Button { button, down, x: 0., y: 0., clicks: 1 }),
+                    Some(Report::MouseRel([mask, 0, 0, 0, 0, 0, 0])));
+            }
+        }
+        for dy in [-120, 120] {
+            assert_eq!(h.apply(Inject::Wheel { dx: 0, dy }),
+                Some(Report::MouseRel([0, 0, 0, 0, 0, (dy / 120) as u8, 0])));
+        }
     }
 
     #[test]
