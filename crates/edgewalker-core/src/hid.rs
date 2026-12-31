@@ -213,6 +213,12 @@ impl HidState {
         self.rel_sent = self.pos;
     }
 
+    /// Restore this host's estimate before computing the entry delta.
+    pub fn restore_relative_origin(&mut self, destination: (f64, f64)) {
+        self.pos = destination;
+        self.sync_relative_origin();
+    }
+
     pub fn apply(&mut self, inj: Inject) -> Option<Report> {
         match inj {
             Inject::MoveTo { x, y, .. } => {
@@ -369,6 +375,23 @@ mod tests {
         assert_eq!(h.apply(Inject::Button { button: 0, down: false, x: 1501.0, y: 981.0, clicks: 1 }), Some(Report::MouseRel([0; 7])));
         // after the drop, absolute again
         assert!(matches!(h.apply(Inject::MoveTo { x: 1500.0, y: 981.0, drag: None }), Some(Report::MouseAbs(_))));
+    }
+
+    #[test]
+    fn relative_reentry_uses_destination_not_previous_device() {
+        let mut h = HidState::new(PointerMode::Relative, B, false);
+        for (old, saved, entry, delta) in [
+            ((1., 200.), (1400., 700.), (1509., 699.), (109i16, -1i16)),
+            ((1511., 981.), (2., 140.), (1., 140.), (-1, 0)),
+            ((1500., 20.), (756., 1.), (756., 1.), (0, 0)),
+        ] {
+            h.apply(Inject::MoveTo { x: old.0, y: old.1, drag: None });
+            h.restore_relative_origin(saved);
+            let dx = delta.0.to_le_bytes();
+            let dy = delta.1.to_le_bytes();
+            assert_eq!(h.apply(Inject::MoveTo { x: entry.0, y: entry.1, drag: None }),
+                Some(Report::MouseRel([0, dx[0], dx[1], dy[0], dy[1], 0, 0])));
+        }
     }
 
     #[test]
